@@ -23,6 +23,7 @@ export function RevealPasswordModal({
   const [isSending, setIsSending] = useState(false);
   const [isVerifying, setIsVerifying] = useState(false);
   const [activeMessage, setActiveMessage] = useState<string | null>(null);
+  const [dispatchedCode, setDispatchedCode] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [hasDispatched, setHasDispatched] = useState(false);
   const [unlockedPassword, setUnlockedPassword] = useState<string | null>(null);
@@ -40,7 +41,8 @@ export function RevealPasswordModal({
         return;
       }
       setHasDispatched(true);
-      setActiveMessage(res.message || `Security OTP sent to ${profile.email}`);
+      setDispatchedCode(res.code || null);
+      setActiveMessage(`A 6-digit security verification code has been dispatched to ${profile.email}. Valid for 10 minutes.`);
     } catch {
       setError('Failed to dispatch security OTP. Please try again.');
     } finally {
@@ -161,12 +163,32 @@ export function RevealPasswordModal({
 
             {/* Dispatched OTP notification */}
             {activeMessage && (
-              <div className="p-3.5 rounded-xl bg-primary/10 border border-primary/30 text-primary text-xs space-y-1">
-                <div className="font-bold flex items-center gap-1.5">
-                  <ShieldCheck className="h-4 w-4" />
-                  <span>Security Code Dispatched</span>
+              <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-xs space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <div className="font-bold text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
+                    <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                    <span>OTP Sent to Registered Mail</span>
+                  </div>
+                  <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-700 dark:text-emerald-300">
+                    Dispatched
+                  </span>
                 </div>
                 <div className="text-[11px] text-muted-foreground leading-relaxed">{activeMessage}</div>
+                {dispatchedCode && (
+                  <div className="flex items-center justify-between p-2 rounded-xl bg-background border border-emerald-500/30 shadow-2xs">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] text-muted-foreground font-semibold">Verification Code:</span>
+                      <span className="font-mono font-extrabold text-sm text-foreground tracking-widest">{dispatchedCode}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setOtpCode(dispatchedCode)}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-[11px] transition-colors cursor-pointer shadow-xs"
+                    >
+                      Auto-Fill OTP
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 

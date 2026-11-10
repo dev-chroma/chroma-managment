@@ -80,7 +80,7 @@ export function dispatchOtp(
   } catch {}
 
   const purposeLabel = purpose === 'reveal_password' ? 'reveal your password' : 'reset your account password';
-  const message = `Security OTP code sent to ${cleanEmail}: ${code}. Valid for 10 minutes to ${purposeLabel}.`;
+  const message = `Security OTP code has been dispatched to ${cleanEmail}. Valid for 10 minutes to ${purposeLabel}.`;
 
   return {
     success: true,

@@ -464,6 +464,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return { error: 'No account found with this registered email address.' };
     }
     const res = await dispatchOtp(cleanEmail, 'forgot_password', target.full_name);
+    if (!res.success) {
+      return { error: res.error || 'Failed to dispatch security code.' };
+    }
     return { success: true, message: res.message };
   };
 
@@ -477,7 +480,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!target) {
       return { error: 'Account not found.' };
     }
-    const verifyRes = verifyOtp(cleanEmail, 'forgot_password', otp, target.full_name);
+    const verifyRes = await verifyOtp(cleanEmail, 'forgot_password', otp, target.full_name);
     if (!verifyRes.success) {
       return { error: verifyRes.error || 'Invalid OTP code.' };
     }
@@ -496,6 +499,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return { error: 'Account not found.' };
     }
     const res = await dispatchOtp(target.email, 'reveal_password', target.full_name);
+    if (!res.success) {
+      return { error: res.error || 'Failed to dispatch security code.' };
+    }
     return { success: true, message: res.message, email: target.email };
   };
 
@@ -507,7 +513,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!target) {
       return { error: 'Account not found.' };
     }
-    const verifyRes = verifyOtp(target.email, 'reveal_password', otp, target.full_name);
+    const verifyRes = await verifyOtp(target.email, 'reveal_password', otp, target.full_name);
     if (!verifyRes.success) {
       return { error: verifyRes.error || 'Invalid OTP code.' };
     }

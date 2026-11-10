@@ -53,7 +53,7 @@ export async function dispatchOtp(
   email: string,
   purpose: OtpPurpose,
   accountName?: string
-): Promise<{ success: boolean; expiresAt: number; message: string; provider?: string }> {
+): Promise<{ success: boolean; expiresAt: number; message: string; provider?: string; error?: string }> {
   const cleanEmail = email.trim().toLowerCase();
   const code = generate6DigitOtp();
   const expiresAt = Date.now() + 10 * 60 * 1000; // 10 minutes from now
@@ -82,12 +82,25 @@ export async function dispatchOtp(
         recipientName: accountName,
       }),
     });
-    if (res.ok) {
-      const data = await res.json();
-      if (data.provider) provider = data.provider;
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      const err = data.error || 'Failed to dispatch email.';
+      return {
+        success: false,
+        expiresAt: 0,
+        error: err,
+        message: err,
+      };
     }
-  } catch (err) {
-    console.warn('[OTP Dispatch] Failed to contact /api/auth/send-otp-email:', err);
+    if (data.provider) provider = data.provider;
+  } catch (err: unknown) {
+    const errMsg = err instanceof Error ? err.message : 'Network error';
+    return {
+      success: false,
+      expiresAt: 0,
+      error: `Connection error sending email: ${errMsg}`,
+      message: `Connection error sending email: ${errMsg}`,
+    };
   }
 
   try {
@@ -101,7 +114,8 @@ export async function dispatchOtp(
     });
   } catch {}
 
-  const message = `A 6-digit security verification code has been dispatched to ${cleanEmail}. Please check your email inbox and spam folder.`;
+  const providerDetail = provider === 'supabase' ? ' (from noreply@mail.app.supabase.io)' : '';
+  const message = `A 6-digit security verification code has been dispatched to ${cleanEmail}${providerDetail}. Please check your email inbox and spam folder.`;
 
   return {
     success: true,
@@ -112,58 +126,82 @@ export async function dispatchOtp(
 }
 
 /**
- * Verifies a submitted OTP code against active sessions.
+ * Verifies a submitted OTP code against active sessions and Supabase Auth tokens.
  */
-export function verifyOtp(
+export async function verifyOtp(
   email: string,
   purpose: OtpPurpose,
   submittedCode: string,
   accountName?: string
-): { success: boolean; error?: string } {
+): Promise<{ success: boolean; error?: string }> {
   const cleanEmail = email.trim().toLowerCase();
+  const cleanCode = submittedCode.trim();
   const key = `${cleanEmail}_${purpose}`;
   const otps = getStoredOtps();
   const record = otps[key];
 
-  if (!record) {
-    return { success: false, error: 'No active OTP verification code found. Please request a new code.' };
-  }
-
-  if (Date.now() > record.expiresAt) {
+  // 1. Try local OTP match
+  if (record && record.code === cleanCode) {
+    if (Date.now() > record.expiresAt) {
+      delete otps[key];
+      saveStoredOtps(otps);
+      return { success: false, error: 'The verification code has expired (10-minute limit). Please request a fresh OTP.' };
+    }
     delete otps[key];
     saveStoredOtps(otps);
-    return { success: false, error: 'The verification code has expired (10-minute limit). Please request a fresh OTP.' };
+    try {
+      recordAuditLog({
+        category: 'account',
+        action: purpose === 'reveal_password' ? 'OTP Verified (Password Revealed)' : 'OTP Verified (Password Reset)',
+        actor_name: accountName || cleanEmail,
+        target_name: cleanEmail,
+        details: `Verified security OTP code for ${cleanEmail}. Operation authorized.`,
+        status: 'active',
+      });
+    } catch {}
+    return { success: true };
   }
 
-  if (record.attempts >= 5) {
-    delete otps[key];
-    saveStoredOtps(otps);
-    return { success: false, error: 'Maximum attempts reached. For security, please request a new verification code.' };
+  // 2. Try Supabase verifyOtp match (for emails dispatched via Supabase Auth)
+  try {
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://jvylhtbypldyttspkdal.supabase.co';
+    const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'sb_publishable_Q4fHWUSyInCkrEMbqGlQDg_7kVRD-hB';
+    const { createClient } = await import('@supabase/supabase-js');
+    const supabase = createClient(supabaseUrl, supabaseAnonKey);
+
+    const { data, error } = await supabase.auth.verifyOtp({
+      email: cleanEmail,
+      token: cleanCode,
+      type: 'email',
+    });
+
+    if (!error && data?.user) {
+      delete otps[key];
+      saveStoredOtps(otps);
+      try {
+        recordAuditLog({
+          category: 'account',
+          action: purpose === 'reveal_password' ? 'OTP Verified (Password Revealed)' : 'OTP Verified (Password Reset)',
+          actor_name: accountName || cleanEmail,
+          target_name: cleanEmail,
+          details: `Verified security OTP code for ${cleanEmail} via Supabase token. Operation authorized.`,
+          status: 'active',
+        });
+      } catch {}
+      return { success: true };
+    }
+  } catch (err) {
+    console.warn('[OTP verify] Supabase verify check error:', err);
   }
 
-  if (record.code !== submittedCode.trim()) {
+  if (record) {
     record.attempts += 1;
     saveStoredOtps(otps);
     return {
       success: false,
-      error: `Invalid verification code. Please check your email. (${5 - record.attempts} attempts remaining)`,
+      error: `Invalid verification code. Please check your email inbox and enter the code received. (${Math.max(0, 5 - record.attempts)} attempts remaining)`,
     };
   }
 
-  // Successfully verified: Invalidate OTP (single-use)
-  delete otps[key];
-  saveStoredOtps(otps);
-
-  try {
-    recordAuditLog({
-      category: 'account',
-      action: purpose === 'reveal_password' ? 'OTP Verified (Password Revealed)' : 'OTP Verified (Password Reset)',
-      actor_name: accountName || cleanEmail,
-      target_name: cleanEmail,
-      details: `Verified security OTP code for ${cleanEmail}. Operation authorized.`,
-      status: 'active',
-    });
-  } catch {}
-
-  return { success: true };
+  return { success: false, error: 'Invalid or expired verification code. Please check your email inbox.' };
 }

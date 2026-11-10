@@ -8,9 +8,14 @@ export async function GET() {
   const smtpUser = process.env.SMTP_USER || process.env.GMAIL_USER;
   const smtpPass = process.env.SMTP_PASS || process.env.GMAIL_APP_PASS;
   const hasSmtp = Boolean(smtpUser && smtpPass);
+  const hasSupabase = Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
 
   return NextResponse.json({
     providers: {
+      supabase: {
+        configured: hasSupabase,
+        senderEmail: 'noreply@mail.app.supabase.io',
+      },
       resend: {
         configured: hasResend,
         fromEmail: process.env.RESEND_FROM_EMAIL || 'onboarding@resend.dev',
@@ -25,7 +30,7 @@ export async function GET() {
         user: smtpUser ? smtpUser.replace(/(?<=.{3}).(?=.*@)/g, '*') : null,
       },
     },
-    activeCount: [hasResend, hasBrevo, hasSmtp].filter(Boolean).length,
+    activeCount: [hasResend, hasBrevo, hasSmtp, hasSupabase].filter(Boolean).length,
   });
 }
 
@@ -233,20 +238,47 @@ export async function POST(req: Request) {
       }
     }
 
-    // Log diagnostic message on server
-    console.warn(
-      `[OTP Email Delivery] Code generated for ${cleanEmail}. No external delivery provider succeeded. Checked providers: Resend=${Boolean(
-        process.env.RESEND_API_KEY
-      )}, Brevo=${Boolean(process.env.BREVO_API_KEY)}, SMTP=${Boolean(smtpUser && smtpPass)}. Errors:`,
-      errors
-    );
+    // 4. Try Supabase Auth email dispatch (sends live from noreply@mail.app.supabase.io)
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://jvylhtbypldyttspkdal.supabase.co';
+    const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'sb_publishable_Q4fHWUSyInCkrEMbqGlQDg_7kVRD-hB';
+    if (supabaseUrl && supabaseAnonKey) {
+      try {
+        const { createClient } = await import('@supabase/supabase-js');
+        const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
-    return NextResponse.json({
-      success: true,
-      provider: deliveredVia || 'queued',
-      message: `Security OTP dispatched to ${cleanEmail}. Please check your email inbox and spam folder.`,
-      debugErrors: errors.length > 0 ? errors : undefined,
-    });
+        const sbRes = await supabase.auth.signInWithOtp({ email: cleanEmail });
+
+        if (sbRes.error) {
+          errors.push(`Supabase Auth: ${sbRes.error.message}`);
+        } else {
+          deliveredVia = 'Supabase';
+          return NextResponse.json({
+            success: true,
+            provider: 'supabase',
+            message: `A security verification code has been dispatched to ${cleanEmail} via Supabase. Please check your inbox (sender: noreply@mail.app.supabase.io) and spam folder.`,
+          });
+        }
+      } catch (err: unknown) {
+        errors.push(`Supabase exception: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+
+    // If all providers failed or none are configured, return truthful error
+    const failureReason =
+      errors.length > 0
+        ? errors.join(' | ')
+        : 'No email delivery provider is configured. Please add an email service (Gmail SMTP, Resend, or Brevo) in .env.local to deliver real emails to inboxes.';
+
+    console.warn(`[OTP Email Delivery Failed for ${cleanEmail}]:`, failureReason);
+
+    return NextResponse.json(
+      {
+        success: false,
+        error: failureReason,
+        debugErrors: errors,
+      },
+      { status: 502 }
+    );
   } catch (err: unknown) {
     console.error('Error handling send-otp-email request:', err);
     return NextResponse.json(

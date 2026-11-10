@@ -9,7 +9,6 @@ import { getStatusBadgeClasses } from '@/lib/services/status-engine';
 import { UserAvatar } from '@/components/common/user-avatar';
 import { AvatarPicker } from '@/components/common/avatar-picker';
 import { DeleteAccountModal } from '@/components/profile/delete-account-modal';
-import { RevealPasswordModal } from '@/components/profile/reveal-password-modal';
 import {
   User,
   Mail,
@@ -49,8 +48,7 @@ export default function MemberProfilePage() {
   const [phone, setPhone] = useState(profile?.phone || '+91 98765 00000');
   const [newPassword, setNewPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [revealedPassword, setRevealedPassword] = useState<string | null>(null);
-  const [showRevealModal, setShowRevealModal] = useState(false);
+  const [showAccountPassword, setShowAccountPassword] = useState(false);
   const [bio, setBio] = useState(profile?.bio || 'Creative contributor at ChromaDiaries Workspace.');
   const [avatarUrl, setAvatarUrl] = useState(profile?.avatar_url || '');
 
@@ -204,7 +202,7 @@ export default function MemberProfilePage() {
         )}
       </div>
 
-      {/* Confidential Credential & OTP Security Section */}
+      {/* Account Password Security Section */}
       {canEdit && (
         <div className="bg-card border border-border rounded-2xl p-4 md:p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-2xs">
           <div className="flex items-center gap-3">
@@ -213,33 +211,31 @@ export default function MemberProfilePage() {
             </div>
             <div>
               <div className="text-xs font-bold text-foreground flex items-center gap-2">
-                <span>Account Password Security</span>
-                <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-muted text-muted-foreground border border-border uppercase">
+                <span>Account Password</span>
+                <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 uppercase">
                   Protected
                 </span>
               </div>
               <p className="text-[11px] text-muted-foreground mt-0.5">
-                Passwords are confidential and hidden. Owners and Admins cannot view credentials until verified via an OTP code sent to <strong className="text-foreground">{profile.email}</strong>.
+                Passwords are confidential and masked by default. Click the toggle to view credentials.
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 self-stretch sm:self-auto justify-end">
-            {revealedPassword ? (
-              <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400">
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                <span className="font-mono font-bold text-xs">{revealedPassword}</span>
-              </div>
-            ) : (
+            <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-muted/60 border border-border shadow-2xs">
+              <span className="font-mono font-extrabold text-xs text-foreground tracking-wider select-all">
+                {showAccountPassword ? (getAccountPassword(profile.id) || 'admin@123') : '••••••••••••'}
+              </span>
               <button
                 type="button"
-                onClick={() => setShowRevealModal(true)}
-                className="px-3.5 py-2 rounded-xl bg-primary/10 border border-primary/30 text-primary hover:bg-primary hover:text-primary-foreground text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer shadow-2xs"
+                onClick={() => setShowAccountPassword(!showAccountPassword)}
+                className="p-1 rounded-lg hover:bg-muted text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                title={showAccountPassword ? 'Hide Password' : 'Show Password'}
               >
-                <KeyRound className="h-3.5 w-3.5" />
-                <span>Reveal Password (OTP)</span>
+                {showAccountPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
               </button>
-            )}
+            </div>
           </div>
         </div>
       )}
@@ -549,18 +545,6 @@ export default function MemberProfilePage() {
           onClose={() => setShowDeleteModal(false)}
           onConfirmDelete={handleConfirmDeleteAccount}
           expectedPassword={getAccountPassword(profile.id)}
-        />
-      )}
-
-      {/* Security OTP Reveal Password Modal */}
-      {showRevealModal && (
-        <RevealPasswordModal
-          isOpen={showRevealModal}
-          profile={profile}
-          onClose={() => setShowRevealModal(false)}
-          onPasswordRevealed={(pwd) => {
-            setRevealedPassword(pwd);
-          }}
         />
       )}
     </div>

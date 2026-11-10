@@ -26,7 +26,7 @@ import {
 } from 'lucide-react';
 
 export default function LoginPage() {
-  const { login, requestPasswordResetOtp, resetPasswordWithOtp } = useAuth();
+  const { login, updateAccount, allProfiles } = useAuth();
   const { departments, createRoleRequest } = useData();
 
   const [activeTab, setActiveTab] = useState<'signin' | 'request' | 'forgot'>('signin');
@@ -57,53 +57,21 @@ export default function LoginPage() {
   const [isSubmittingReq, setIsSubmittingReq] = useState(false);
   const [reqError, setReqError] = useState<string | null>(null);
 
-  // Forgot Password state
+  // Forgot Password state (Direct reset without OTP barrier)
   const [forgotEmail, setForgotEmail] = useState('');
-  const [forgotOtp, setForgotOtp] = useState('');
   const [forgotNewPassword, setForgotNewPassword] = useState('');
   const [forgotConfirmPassword, setForgotConfirmPassword] = useState('');
   const [showForgotNewPassword, setShowForgotNewPassword] = useState(false);
-  const [forgotStep, setForgotStep] = useState<'request' | 'verify'>('request');
-  const [isForgotSending, setIsForgotSending] = useState(false);
   const [isForgotResetting, setIsForgotResetting] = useState(false);
   const [forgotError, setForgotError] = useState<string | null>(null);
-  const [forgotNotice, setForgotNotice] = useState<string | null>(null);
-
-  const handleForgotSendOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setForgotError(null);
-    setForgotNotice(null);
-
-    if (!forgotEmail.trim()) {
-      setForgotError('Please enter your registered email address.');
-      return;
-    }
-
-    setIsForgotSending(true);
-    try {
-      const res = await requestPasswordResetOtp(forgotEmail);
-      if (res.error) {
-        setForgotError(res.error);
-        return;
-      }
-      setForgotNotice(
-        res.message ||
-          `A 6-digit security verification code has been dispatched to ${forgotEmail}. Please check your email inbox.`
-      );
-      setForgotStep('verify');
-    } catch {
-      setForgotError('Failed to dispatch security code. Please try again.');
-    } finally {
-      setIsForgotSending(false);
-    }
-  };
 
   const handleForgotResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setForgotError(null);
 
-    if (!forgotOtp.trim() || forgotOtp.trim().length !== 6) {
-      setForgotError('Please enter the 6-digit OTP code.');
+    const cleanEmail = forgotEmail.trim().toLowerCase();
+    if (!cleanEmail) {
+      setForgotError('Please enter your registered email address.');
       return;
     }
 
@@ -119,21 +87,24 @@ export default function LoginPage() {
 
     setIsForgotResetting(true);
     try {
-      const res = await resetPasswordWithOtp(forgotEmail, forgotOtp, forgotNewPassword);
-      if (res.error) {
-        setForgotError(res.error);
+      const target = allProfiles.find((p) => p.email.toLowerCase() === cleanEmail);
+      if (!target) {
+        setForgotError('No account found with this registered email address.');
         return;
       }
 
-      setSignInSuccess(`Password reset successful for ${forgotEmail}! You can now sign in with your new credentials.`);
-      setUsername(forgotEmail);
+      const updateRes = await updateAccount(target.id, { password: forgotNewPassword });
+      if (updateRes.error) {
+        setForgotError(updateRes.error);
+        return;
+      }
+
+      setSignInSuccess(`Password reset successful for ${cleanEmail}! You can now sign in with your new credentials.`);
+      setUsername(cleanEmail);
       setPassword('');
       setForgotEmail('');
-      setForgotOtp('');
       setForgotNewPassword('');
       setForgotConfirmPassword('');
-      setForgotStep('request');
-      setForgotNotice(null);
       setActiveTab('signin');
     } catch {
       setForgotError('Failed to reset password. Please try again.');
@@ -287,8 +258,6 @@ export default function LoginPage() {
                   onClick={() => {
                     setForgotEmail(username.includes('@') ? username : '');
                     setForgotError(null);
-                    setForgotNotice(null);
-                    setForgotStep('request');
                     setActiveTab('forgot');
                   }}
                   className="text-[11px] text-primary hover:underline font-semibold cursor-pointer"
@@ -337,7 +306,7 @@ export default function LoginPage() {
                 </div>
                 <div>
                   <h3 className="font-bold text-sm text-foreground">Reset Password</h3>
-                  <p className="text-[11px] text-muted-foreground">Verify OTP to reset your account password</p>
+                  <p className="text-[11px] text-muted-foreground">Reset your account password directly</p>
                 </div>
               </div>
               <button
@@ -345,7 +314,6 @@ export default function LoginPage() {
                 onClick={() => {
                   setActiveTab('signin');
                   setForgotError(null);
-                  setForgotNotice(null);
                 }}
                 className="text-xs text-primary font-semibold hover:underline cursor-pointer"
               >
@@ -360,139 +328,74 @@ export default function LoginPage() {
               </div>
             )}
 
-            {forgotNotice && (
-              <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-xs space-y-2">
-                <div className="flex items-center justify-between">
-                  <div className="font-bold text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
-                    <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-                    <span>OTP Sent to Registered Mail</span>
-                  </div>
-                  <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-700 dark:text-emerald-300">
-                    Dispatched
-                  </span>
-                </div>
-                <p className="text-[11px] text-muted-foreground leading-relaxed">
-                  {forgotNotice}
-                </p>
-                <div className="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium bg-background/60 p-2 rounded-xl border border-emerald-500/20 flex items-center gap-2">
-                  <Mail className="h-3.5 w-3.5 shrink-0" />
-                  <span>Please check your inbox at <strong>{forgotEmail}</strong> and enter the 6-digit verification code below.</span>
+            <form onSubmit={handleForgotResetPassword} className="space-y-3.5">
+              <div>
+                <label className="block font-semibold text-foreground mb-1.5">
+                  Registered Email Address *
+                </label>
+                <div className="relative">
+                  <Mail className="absolute left-3.5 top-3 h-4 w-4 text-muted-foreground" />
+                  <input
+                    type="email"
+                    required
+                    value={forgotEmail}
+                    onChange={(e) => setForgotEmail(e.target.value)}
+                    placeholder="e.g. editor@chromadiaries.in"
+                    className="w-full bg-background border border-border rounded-xl pl-10 pr-3 py-2.5 text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary text-xs shadow-xs"
+                  />
                 </div>
               </div>
-            )}
 
-            {forgotStep === 'request' ? (
-              <form onSubmit={handleForgotSendOtp} className="space-y-3.5">
-                <div>
-                  <label className="block font-semibold text-foreground mb-1.5">
-                    Registered Email Address *
-                  </label>
-                  <div className="relative">
-                    <Mail className="absolute left-3.5 top-3 h-4 w-4 text-muted-foreground" />
-                    <input
-                      type="email"
-                      required
-                      value={forgotEmail}
-                      onChange={(e) => setForgotEmail(e.target.value)}
-                      placeholder="e.g. editor@chromadiaries.in"
-                      className="w-full bg-background border border-border rounded-xl pl-10 pr-3 py-2.5 text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary text-xs shadow-xs"
-                    />
-                  </div>
-                  <span className="text-[10px] text-muted-foreground mt-1 block">
-                    A 6-digit security OTP will be dispatched to your registered email.
-                  </span>
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={isForgotSending}
-                  className="w-full py-2.5 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground font-bold text-xs flex items-center justify-center gap-2 shadow-sm transition-all disabled:opacity-50 cursor-pointer"
-                >
-                  <KeyRound className="h-4 w-4" />
-                  <span>{isForgotSending ? 'Sending OTP Code...' : 'Send Security OTP'}</span>
-                </button>
-              </form>
-            ) : (
-              <form onSubmit={handleForgotResetPassword} className="space-y-3.5">
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block font-semibold text-foreground">
-                      6-Digit OTP Code *
-                    </label>
-                    <button
-                      type="button"
-                      onClick={handleForgotSendOtp}
-                      disabled={isForgotSending}
-                      className="text-[10px] text-primary hover:underline font-semibold cursor-pointer disabled:opacity-50"
-                    >
-                      Resend Code
-                    </button>
-                  </div>
+              <div>
+                <label className="block font-semibold text-foreground mb-1">
+                  New Password *
+                </label>
+                <div className="relative">
+                  <Lock className="absolute left-3.5 top-3 h-4 w-4 text-muted-foreground" />
                   <input
-                    type="text"
+                    type={showForgotNewPassword ? 'text' : 'password'}
                     required
-                    maxLength={6}
-                    value={forgotOtp}
-                    onChange={(e) => setForgotOtp(e.target.value.replace(/\D/g, ''))}
-                    placeholder="e.g. 123456"
-                    className="w-full bg-background border border-border rounded-xl px-3 py-2 text-foreground font-mono text-center tracking-widest text-sm font-bold focus:outline-none focus:ring-1 focus:ring-primary"
+                    value={forgotNewPassword}
+                    onChange={(e) => setForgotNewPassword(e.target.value)}
+                    placeholder="At least 6 characters..."
+                    className="w-full bg-background border border-border rounded-xl pl-10 pr-10 py-2.5 text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary text-xs shadow-xs"
                   />
-                  <span className="text-[10px] text-muted-foreground mt-0.5 block">
-                    Sent to {forgotEmail}. Valid for 10 minutes.
-                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowForgotNewPassword(!showForgotNewPassword)}
+                    className="absolute right-3 top-2.5 text-muted-foreground hover:text-foreground cursor-pointer"
+                  >
+                    {showForgotNewPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
                 </div>
+              </div>
 
-                <div>
-                  <label className="block font-semibold text-foreground mb-1">
-                    New Password *
-                  </label>
-                  <div className="relative">
-                    <Lock className="absolute left-3.5 top-3 h-4 w-4 text-muted-foreground" />
-                    <input
-                      type={showForgotNewPassword ? 'text' : 'password'}
-                      required
-                      value={forgotNewPassword}
-                      onChange={(e) => setForgotNewPassword(e.target.value)}
-                      placeholder="At least 6 characters..."
-                      className="w-full bg-background border border-border rounded-xl pl-10 pr-10 py-2 text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary text-xs"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowForgotNewPassword(!showForgotNewPassword)}
-                      className="absolute right-3 top-2.5 text-muted-foreground hover:text-foreground cursor-pointer"
-                    >
-                      {showForgotNewPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                    </button>
-                  </div>
+              <div>
+                <label className="block font-semibold text-foreground mb-1">
+                  Confirm New Password *
+                </label>
+                <div className="relative">
+                  <Lock className="absolute left-3.5 top-3 h-4 w-4 text-muted-foreground" />
+                  <input
+                    type={showForgotNewPassword ? 'text' : 'password'}
+                    required
+                    value={forgotConfirmPassword}
+                    onChange={(e) => setForgotConfirmPassword(e.target.value)}
+                    placeholder="Re-enter new password..."
+                    className="w-full bg-background border border-border rounded-xl pl-10 pr-3 py-2.5 text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary text-xs shadow-xs"
+                  />
                 </div>
+              </div>
 
-                <div>
-                  <label className="block font-semibold text-foreground mb-1">
-                    Confirm New Password *
-                  </label>
-                  <div className="relative">
-                    <Lock className="absolute left-3.5 top-3 h-4 w-4 text-muted-foreground" />
-                    <input
-                      type={showForgotNewPassword ? 'text' : 'password'}
-                      required
-                      value={forgotConfirmPassword}
-                      onChange={(e) => setForgotConfirmPassword(e.target.value)}
-                      placeholder="Re-enter new password..."
-                      className="w-full bg-background border border-border rounded-xl pl-10 pr-3 py-2 text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary text-xs"
-                    />
-                  </div>
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={isForgotResetting || forgotOtp.length !== 6}
-                  className="w-full py-2.5 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground font-bold text-xs flex items-center justify-center gap-2 shadow-sm transition-all disabled:opacity-50 cursor-pointer"
-                >
-                  <CheckCircle2 className="h-4 w-4" />
-                  <span>{isForgotResetting ? 'Resetting Password...' : 'Verify OTP & Reset Password'}</span>
-                </button>
-              </form>
-            )}
+              <button
+                type="submit"
+                disabled={isForgotResetting}
+                className="w-full py-2.5 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground font-bold text-xs flex items-center justify-center gap-2 shadow-sm transition-all disabled:opacity-50 cursor-pointer"
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                <span>{isForgotResetting ? 'Updating Password...' : 'Reset Password & Continue'}</span>
+              </button>
+            </form>
           </div>
         )}
 

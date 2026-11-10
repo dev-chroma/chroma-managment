@@ -33,6 +33,10 @@ import {
   CheckSquare,
   Search,
   Filter,
+  Mail,
+  Send,
+  KeyRound,
+  ExternalLink,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { exportAuditLogsToExcel, exportAuditLogsToPdf } from '@/lib/services/export-service';
@@ -81,10 +85,42 @@ export default function SystemControlPage() {
   } = useData();
 
   const [selectedDeptId, setSelectedDeptId] = useState<string>(departments[0]?.id || '');
-  const [activeTab, setActiveTab] = useState<'statuses' | 'targets' | 'categories' | 'audit' | 'programme'>('categories');
+  const [activeTab, setActiveTab] = useState<'statuses' | 'targets' | 'categories' | 'audit' | 'programme' | 'email'>('categories');
   const [newCategoryName, setNewCategoryName] = useState('');
   const [categorySuccess, setCategorySuccess] = useState<string | null>(null);
   const [catToDelete, setCatToDelete] = useState<{ deptSlug: string; deptName: string; category: string } | null>(null);
+
+  // Email Dispatcher state
+  const [emailStatus, setEmailStatus] = useState<{
+    providers: {
+      resend: { configured: boolean; fromEmail: string };
+      brevo: { configured: boolean; senderEmail: string };
+      smtp: { configured: boolean; host: string; user: string | null };
+    };
+    activeCount: number;
+  } | null>(null);
+  const [testEmailAddress, setTestEmailAddress] = useState(user?.email || '');
+  const [isSendingTest, setIsSendingTest] = useState(false);
+  const [testResult, setTestResult] = useState<{ success: boolean; message: string; provider?: string } | null>(null);
+
+  const fetchEmailStatus = async () => {
+    try {
+      const res = await fetch('/api/auth/send-otp-email');
+      if (res.ok) {
+        const data = await res.json();
+        setEmailStatus(data);
+      }
+    } catch {}
+  };
+
+  useEffect(() => {
+    if (activeTab === 'email') {
+      fetchEmailStatus();
+      if (!testEmailAddress && user?.email) {
+        setTestEmailAddress(user.email);
+      }
+    }
+  }, [activeTab, user?.email]);
 
   // Programme Control Settings state
   const [prgCats, setPrgCats] = useState(programmeCategories);
@@ -521,6 +557,16 @@ export default function SystemControlPage() {
           )}
         >
           Activity Audit Logs
+        </button>
+        <button
+          onClick={() => setActiveTab('email')}
+          className={cn(
+            'px-3.5 py-2 rounded-xl transition-all cursor-pointer flex items-center gap-1.5',
+            activeTab === 'email' ? 'bg-primary text-primary-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'
+          )}
+        >
+          <Mail className="h-3.5 w-3.5" />
+          <span>Email & Security OTP Dispatcher</span>
         </button>
       </div>
 
@@ -1510,6 +1556,244 @@ export default function SystemControlPage() {
                 })}
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Tab: Email & Security OTP Dispatcher */}
+      {activeTab === 'email' && (
+        <div className="space-y-6">
+          <div className="p-6 rounded-3xl bg-card border border-border space-y-6 shadow-sm">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-border">
+              <div>
+                <h3 className="font-extrabold text-base text-foreground flex items-center gap-2">
+                  <Mail className="h-5 w-5 text-primary" />
+                  <span>Transactional Email & OTP Delivery Engine</span>
+                </h3>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Sends one-time security codes exclusively to registered user email inboxes for password reveals and resets.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <span
+                  className={cn(
+                    'text-xs font-mono font-bold px-3 py-1 rounded-full border',
+                    emailStatus && emailStatus.activeCount > 0
+                      ? 'bg-emerald-500/10 text-emerald-600 border-emerald-500/30'
+                      : 'bg-amber-500/10 text-amber-600 border-amber-500/30'
+                  )}
+                >
+                  {emailStatus ? `${emailStatus.activeCount} Provider(s) Connected` : 'Checking Providers...'}
+                </span>
+                <button
+                  type="button"
+                  onClick={fetchEmailStatus}
+                  className="px-3 py-1 text-xs border border-border rounded-xl hover:bg-muted text-muted-foreground font-semibold cursor-pointer"
+                >
+                  Refresh
+                </button>
+              </div>
+            </div>
+
+            {/* Provider Grid */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {/* Resend */}
+              <div className="p-4 rounded-2xl bg-muted/40 border border-border space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-sm text-foreground">Resend API</span>
+                  <span
+                    className={cn(
+                      'text-[10px] font-mono font-bold px-2 py-0.5 rounded-full',
+                      emailStatus?.providers?.resend?.configured
+                        ? 'bg-emerald-500/20 text-emerald-600'
+                        : 'bg-muted text-muted-foreground'
+                    )}
+                  >
+                    {emailStatus?.providers?.resend?.configured ? 'Active' : 'Not Set'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-muted-foreground leading-relaxed">
+                  Fast Next.js transactional email API. Free tier provides 3,000 emails/month.
+                </p>
+                <div className="text-[10px] text-muted-foreground font-mono bg-background p-2 rounded-lg border border-border">
+                  ENV: RESEND_API_KEY
+                </div>
+              </div>
+
+              {/* Brevo */}
+              <div className="p-4 rounded-2xl bg-muted/40 border border-border space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-sm text-foreground">Brevo API</span>
+                  <span
+                    className={cn(
+                      'text-[10px] font-mono font-bold px-2 py-0.5 rounded-full',
+                      emailStatus?.providers?.brevo?.configured
+                        ? 'bg-emerald-500/20 text-emerald-600'
+                        : 'bg-muted text-muted-foreground'
+                    )}
+                  >
+                    {emailStatus?.providers?.brevo?.configured ? 'Active' : 'Not Set'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-muted-foreground leading-relaxed">
+                  Sends directly to any email address. Free tier provides 300 emails/day.
+                </p>
+                <div className="text-[10px] text-muted-foreground font-mono bg-background p-2 rounded-lg border border-border">
+                  ENV: BREVO_API_KEY
+                </div>
+              </div>
+
+              {/* SMTP / Gmail */}
+              <div className="p-4 rounded-2xl bg-muted/40 border border-border space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-sm text-foreground">SMTP / Gmail</span>
+                  <span
+                    className={cn(
+                      'text-[10px] font-mono font-bold px-2 py-0.5 rounded-full',
+                      emailStatus?.providers?.smtp?.configured
+                        ? 'bg-emerald-500/20 text-emerald-600'
+                        : 'bg-muted text-muted-foreground'
+                    )}
+                  >
+                    {emailStatus?.providers?.smtp?.configured ? 'Active' : 'Not Set'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-muted-foreground leading-relaxed">
+                  Uses Nodemailer with your Gmail App Password or custom SMTP server.
+                </p>
+                <div className="text-[10px] text-muted-foreground font-mono bg-background p-2 rounded-lg border border-border">
+                  ENV: SMTP_USER, SMTP_PASS
+                </div>
+              </div>
+            </div>
+
+            {/* Test Email Dispatch Form */}
+            <div className="p-5 rounded-2xl bg-primary/5 border border-primary/20 space-y-4">
+              <div>
+                <h4 className="font-bold text-sm text-foreground flex items-center gap-2">
+                  <Send className="h-4 w-4 text-primary" />
+                  <span>Send Test Verification Email</span>
+                </h4>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Verify real email reception by sending a live test security OTP email to your inbox.
+                </p>
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-3">
+                <div className="relative flex-1">
+                  <Mail className="absolute left-3.5 top-2.5 h-4 w-4 text-muted-foreground" />
+                  <input
+                    type="email"
+                    value={testEmailAddress}
+                    onChange={(e) => setTestEmailAddress(e.target.value)}
+                    placeholder="Enter email e.g. naseefugr1022@gmail.com"
+                    className="w-full bg-background border border-border rounded-xl pl-10 pr-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary shadow-xs"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!testEmailAddress.trim()) return;
+                    setIsSendingTest(true);
+                    setTestResult(null);
+                    try {
+                      const res = await fetch('/api/auth/send-otp-email', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                          email: testEmailAddress,
+                          code: Math.floor(100000 + Math.random() * 900000).toString(),
+                          purpose: 'test_email',
+                          recipientName: user?.full_name || 'Administrator',
+                        }),
+                      });
+                      const data = await res.json();
+                      if (res.ok && data.success) {
+                        setTestResult({
+                          success: true,
+                          message: data.message || `Test verification email dispatched to ${testEmailAddress}.`,
+                          provider: data.provider,
+                        });
+                      } else {
+                        setTestResult({
+                          success: false,
+                          message: data.error || 'Failed to dispatch test email.',
+                        });
+                      }
+                    } catch {
+                      setTestResult({
+                        success: false,
+                        message: 'Network error communicating with email dispatch route.',
+                      });
+                    } finally {
+                      setIsSendingTest(false);
+                    }
+                  }}
+                  disabled={isSendingTest || !testEmailAddress.trim()}
+                  className="px-5 py-2 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground font-bold text-xs flex items-center justify-center gap-2 transition-all disabled:opacity-50 cursor-pointer shadow-xs shrink-0"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  <span>{isSendingTest ? 'Dispatching Test Mail...' : 'Send Test Security Email'}</span>
+                </button>
+              </div>
+
+              {testResult && (
+                <div
+                  className={cn(
+                    'p-3.5 rounded-xl text-xs space-y-1 border',
+                    testResult.success
+                      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-rose-500/10 border-rose-500/30 text-rose-600'
+                  )}
+                >
+                  <div className="font-bold flex items-center gap-1.5">
+                    {testResult.success ? <CheckCircle2 className="h-4 w-4" /> : <AlertTriangle className="h-4 w-4" />}
+                    <span>{testResult.success ? 'Dispatch Succeeded' : 'Dispatch Failed'}</span>
+                    {testResult.provider && (
+                      <span className="font-mono text-[10px] px-2 py-0.2 rounded-full bg-emerald-500/20 ml-auto">
+                        Provider: {testResult.provider}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] leading-relaxed opacity-90">{testResult.message}</p>
+                </div>
+              )}
+            </div>
+
+            {/* Quick Setup Instructions */}
+            <div className="space-y-3 pt-2 border-t border-border">
+              <h4 className="font-bold text-xs text-foreground uppercase tracking-wider">
+                How to Connect a Live Email Provider
+              </h4>
+              <p className="text-xs text-muted-foreground leading-relaxed">
+                Add any one of the following configurations to your{' '}
+                <code className="px-1.5 py-0.5 rounded bg-muted font-mono text-[11px] text-foreground">.env.local</code>{' '}
+                file in your project root, then restart your server:
+              </p>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                <div className="p-3.5 rounded-xl bg-muted/30 border border-border space-y-1.5">
+                  <span className="font-bold text-foreground block">1. Free Resend API</span>
+                  <p className="text-[11px] text-muted-foreground">Sign up at resend.com, grab your free API key, and add:</p>
+                  <pre className="text-[10px] font-mono p-2 rounded-lg bg-background border border-border overflow-x-auto text-foreground">
+                    RESEND_API_KEY=re_12345...
+                  </pre>
+                </div>
+                <div className="p-3.5 rounded-xl bg-muted/30 border border-border space-y-1.5">
+                  <span className="font-bold text-foreground block">2. Free Brevo API</span>
+                  <p className="text-[11px] text-muted-foreground">Sign up at brevo.com, generate an API key, and add:</p>
+                  <pre className="text-[10px] font-mono p-2 rounded-lg bg-background border border-border overflow-x-auto text-foreground">
+                    BREVO_API_KEY=xkeysib-...
+                  </pre>
+                </div>
+                <div className="p-3.5 rounded-xl bg-muted/30 border border-border space-y-1.5">
+                  <span className="font-bold text-foreground block">3. Gmail SMTP</span>
+                  <p className="text-[11px] text-muted-foreground">Enable 2-Step Verification & create a Google App Password:</p>
+                  <pre className="text-[10px] font-mono p-2 rounded-lg bg-background border border-border overflow-x-auto text-foreground">
+                    SMTP_USER=you@gmail.com&#10;SMTP_PASS=xxxx-xxxx-xxxx
+                  </pre>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       )}

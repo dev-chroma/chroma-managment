@@ -46,13 +46,14 @@ export function generate6DigitOtp(): string {
 
 /**
  * Dispatch an OTP to a target email address.
- * Generates the code, stores it with 10-minute expiry, and records an audit log.
+ * Generates the code, stores it with 10-minute expiry, sends real email via backend API route,
+ * and records an audit log. The code is kept private and sent exclusively to the email inbox.
  */
-export function dispatchOtp(
+export async function dispatchOtp(
   email: string,
   purpose: OtpPurpose,
   accountName?: string
-): { success: boolean; code: string; expiresAt: number; message: string } {
+): Promise<{ success: boolean; expiresAt: number; message: string; provider?: string }> {
   const cleanEmail = email.trim().toLowerCase();
   const code = generate6DigitOtp();
   const expiresAt = Date.now() + 10 * 60 * 1000; // 10 minutes from now
@@ -68,6 +69,27 @@ export function dispatchOtp(
   };
   saveStoredOtps(otps);
 
+  // Send real email via backend route
+  let provider = 'email';
+  try {
+    const res = await fetch('/api/auth/send-otp-email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: cleanEmail,
+        code,
+        purpose,
+        recipientName: accountName,
+      }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data.provider) provider = data.provider;
+    }
+  } catch (err) {
+    console.warn('[OTP Dispatch] Failed to contact /api/auth/send-otp-email:', err);
+  }
+
   try {
     recordAuditLog({
       category: 'account',
@@ -79,14 +101,13 @@ export function dispatchOtp(
     });
   } catch {}
 
-  const purposeLabel = purpose === 'reveal_password' ? 'reveal your password' : 'reset your account password';
-  const message = `Security OTP code has been dispatched to ${cleanEmail}. Valid for 10 minutes to ${purposeLabel}.`;
+  const message = `A 6-digit security verification code has been dispatched to ${cleanEmail}. Please check your email inbox and spam folder.`;
 
   return {
     success: true,
-    code,
     expiresAt,
     message,
+    provider,
   };
 }
 

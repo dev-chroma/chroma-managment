@@ -68,7 +68,6 @@ export default function LoginPage() {
   const [isForgotResetting, setIsForgotResetting] = useState(false);
   const [forgotError, setForgotError] = useState<string | null>(null);
   const [forgotNotice, setForgotNotice] = useState<string | null>(null);
-  const [activeOtpCode, setActiveOtpCode] = useState<string | null>(null);
 
   const handleForgotSendOtp = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -87,8 +86,10 @@ export default function LoginPage() {
         setForgotError(res.error);
         return;
       }
-      setActiveOtpCode(res.code || null);
-      setForgotNotice(`A 6-digit security verification code has been dispatched to ${forgotEmail}. Valid for 10 minutes.`);
+      setForgotNotice(
+        res.message ||
+          `A 6-digit security verification code has been dispatched to ${forgotEmail}. Please check your email inbox.`
+      );
       setForgotStep('verify');
     } catch {
       setForgotError('Failed to dispatch security code. Please try again.');
@@ -129,7 +130,6 @@ export default function LoginPage() {
       setPassword('');
       setForgotEmail('');
       setForgotOtp('');
-      setActiveOtpCode(null);
       setForgotNewPassword('');
       setForgotConfirmPassword('');
       setForgotStep('request');
@@ -361,7 +361,7 @@ export default function LoginPage() {
             )}
 
             {forgotNotice && (
-              <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-xs space-y-2.5">
+              <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-xs space-y-2">
                 <div className="flex items-center justify-between">
                   <div className="font-bold text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
                     <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
@@ -374,21 +374,10 @@ export default function LoginPage() {
                 <p className="text-[11px] text-muted-foreground leading-relaxed">
                   {forgotNotice}
                 </p>
-                {activeOtpCode && (
-                  <div className="flex items-center justify-between p-2 rounded-xl bg-background border border-emerald-500/30 shadow-2xs">
-                    <div className="flex items-center gap-2">
-                      <span className="text-[11px] text-muted-foreground font-semibold">Verification Code:</span>
-                      <span className="font-mono font-extrabold text-sm text-foreground tracking-widest">{activeOtpCode}</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setForgotOtp(activeOtpCode)}
-                      className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-[11px] transition-colors cursor-pointer shadow-xs"
-                    >
-                      Auto-Fill OTP
-                    </button>
-                  </div>
-                )}
+                <div className="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium bg-background/60 p-2 rounded-xl border border-emerald-500/20 flex items-center gap-2">
+                  <Mail className="h-3.5 w-3.5 shrink-0" />
+                  <span>Please check your inbox at <strong>{forgotEmail}</strong> and enter the 6-digit verification code below.</span>
+                </div>
               </div>
             )}
 

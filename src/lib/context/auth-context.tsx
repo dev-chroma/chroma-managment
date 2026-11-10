@@ -457,14 +457,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const requestPasswordResetOtp = async (
     email: string
-  ): Promise<{ success?: boolean; error?: string; code?: string; message?: string }> => {
+  ): Promise<{ success?: boolean; error?: string; message?: string }> => {
     const cleanEmail = email.trim().toLowerCase();
     const target = profiles.find((p) => p.email.toLowerCase() === cleanEmail);
     if (!target) {
       return { error: 'No account found with this registered email address.' };
     }
-    const res = dispatchOtp(cleanEmail, 'forgot_password', target.full_name);
-    return { success: true, code: res.code, message: res.message };
+    const res = await dispatchOtp(cleanEmail, 'forgot_password', target.full_name);
+    return { success: true, message: res.message };
   };
 
   const resetPasswordWithOtp = async (
@@ -490,13 +490,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const requestPasswordRevealOtp = async (
     userId: string
-  ): Promise<{ success?: boolean; error?: string; code?: string; message?: string; email?: string }> => {
+  ): Promise<{ success?: boolean; error?: string; message?: string; email?: string }> => {
     const target = profiles.find((p) => p.id === userId);
     if (!target) {
       return { error: 'Account not found.' };
     }
-    const res = dispatchOtp(target.email, 'reveal_password', target.full_name);
-    return { success: true, code: res.code, message: res.message, email: target.email };
+    const res = await dispatchOtp(target.email, 'reveal_password', target.full_name);
+    return { success: true, message: res.message, email: target.email };
   };
 
   const verifyPasswordRevealOtp = async (

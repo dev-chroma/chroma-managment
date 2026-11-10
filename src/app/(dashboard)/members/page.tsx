@@ -21,6 +21,7 @@ import {
   Edit3,
   Trash2,
   Eye,
+  EyeOff,
   Save,
   Lock,
   Building2,
@@ -74,6 +75,7 @@ export default function TeamMembersPage() {
   const [editDepartmentId, setEditDepartmentId] = useState('');
   const [editRole, setEditRole] = useState<SystemRole>('member');
   const [editIsActive, setEditIsActive] = useState<boolean>(true);
+  const [showEditPassword, setShowEditPassword] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
   const [isEditSubmitting, setIsEditSubmitting] = useState(false);
 
@@ -200,7 +202,8 @@ export default function TeamMembersPage() {
     setEditDepartmentId(member.department_id || departments[0]?.id || '');
     setEditRole(member.system_role || 'member');
     setEditIsActive(member.is_active !== false);
-    setEditPassword(getAccountPassword(member.id) || 'member@123');
+    setEditPassword('');
+    setShowEditPassword(false);
     setEditError(null);
   };
 
@@ -221,7 +224,7 @@ export default function TeamMembersPage() {
         email: editEmail,
         phone: editPhone,
         bio: editBio,
-        password: editPassword,
+        ...(editPassword.trim() ? { password: editPassword.trim() } : {}),
         avatar_url: editAvatarUrl || '/profile-icon.png',
         department_id: role === 'owner' ? ((editRole === 'owner' || editRole === 'general_member') ? undefined : editDepartmentId) : undefined,
         system_role: role === 'owner' ? editRole : undefined,
@@ -955,15 +958,28 @@ export default function TeamMembersPage() {
               </div>
 
               <div>
-                <label className="block font-semibold text-foreground mb-1">Reset Login Password</label>
-                <input
-                  type="text"
-                  value={editPassword}
-                  onChange={(e) => setEditPassword(e.target.value)}
-                  className="w-full bg-background border border-border rounded-xl px-3 py-2 text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-primary"
-                />
+                <label className="block font-semibold text-foreground mb-1 flex items-center justify-between">
+                  <span>Reset Login Password (Optional)</span>
+                  <span className="text-[10px] text-muted-foreground font-normal">Direct Reset Without OTP</span>
+                </label>
+                <div className="relative">
+                  <input
+                    type={showEditPassword ? 'text' : 'password'}
+                    value={editPassword}
+                    onChange={(e) => setEditPassword(e.target.value)}
+                    placeholder="Enter new password to reset (leave blank to keep current)..."
+                    className="w-full bg-background border border-border rounded-xl pl-3 pr-10 py-2 text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-primary text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowEditPassword(!showEditPassword)}
+                    className="absolute right-2.5 top-2.5 text-muted-foreground hover:text-foreground cursor-pointer"
+                  >
+                    {showEditPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
                 <span className="text-[10px] text-muted-foreground mt-0.5 block">
-                  Update password for this team member&apos;s login.
+                  Workspace Owner and Department Admins can reset member passwords directly without OTP. Existing credentials remain confidential.
                 </span>
               </div>
 

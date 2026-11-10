@@ -7,6 +7,9 @@ import { useData } from '@/lib/context/data-context';
 import { 
   Sparkles, 
   Lock, 
+  KeyRound,
+  Eye,
+  EyeOff,
   User, 
   ArrowRight, 
   AlertCircle, 
@@ -23,15 +26,17 @@ import {
 } from 'lucide-react';
 
 export default function LoginPage() {
-  const { login } = useAuth();
+  const { login, requestPasswordResetOtp, resetPasswordWithOtp } = useAuth();
   const { departments, createRoleRequest } = useData();
 
-  const [activeTab, setActiveTab] = useState<'signin' | 'request'>('signin');
+  const [activeTab, setActiveTab] = useState<'signin' | 'request' | 'forgot'>('signin');
 
   // Sign In state - Clean credentials (no prefilled demo data)
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [showSignInPassword, setShowSignInPassword] = useState(false);
   const [signInError, setSignInError] = useState<string | null>(null);
+  const [signInSuccess, setSignInSuccess] = useState<string | null>(null);
   const [isSigningIn, setIsSigningIn] = useState(false);
 
   // Request to Join state
@@ -46,10 +51,93 @@ export default function LoginPage() {
   }, [departments, reqDeptId]);
   const [reqRole, setReqRole] = useState<'member' | 'admin' | 'general_member'>('member');
   const [reqPassword, setReqPassword] = useState('');
+  const [showReqPassword, setShowReqPassword] = useState(false);
   const [reqReason, setReqReason] = useState('');
   const [reqSubmitted, setReqSubmitted] = useState(false);
   const [isSubmittingReq, setIsSubmittingReq] = useState(false);
   const [reqError, setReqError] = useState<string | null>(null);
+
+  // Forgot Password state
+  const [forgotEmail, setForgotEmail] = useState('');
+  const [forgotOtp, setForgotOtp] = useState('');
+  const [forgotNewPassword, setForgotNewPassword] = useState('');
+  const [forgotConfirmPassword, setForgotConfirmPassword] = useState('');
+  const [showForgotNewPassword, setShowForgotNewPassword] = useState(false);
+  const [forgotStep, setForgotStep] = useState<'request' | 'verify'>('request');
+  const [isForgotSending, setIsForgotSending] = useState(false);
+  const [isForgotResetting, setIsForgotResetting] = useState(false);
+  const [forgotError, setForgotError] = useState<string | null>(null);
+  const [forgotNotice, setForgotNotice] = useState<string | null>(null);
+
+  const handleForgotSendOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setForgotError(null);
+    setForgotNotice(null);
+
+    if (!forgotEmail.trim()) {
+      setForgotError('Please enter your registered email address.');
+      return;
+    }
+
+    setIsForgotSending(true);
+    try {
+      const res = await requestPasswordResetOtp(forgotEmail);
+      if (res.error) {
+        setForgotError(res.error);
+        return;
+      }
+      setForgotNotice(res.message || `Security OTP code sent to ${forgotEmail}.`);
+      setForgotStep('verify');
+    } catch {
+      setForgotError('Failed to dispatch security code. Please try again.');
+    } finally {
+      setIsForgotSending(false);
+    }
+  };
+
+  const handleForgotResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setForgotError(null);
+
+    if (!forgotOtp.trim() || forgotOtp.trim().length !== 6) {
+      setForgotError('Please enter the 6-digit OTP code.');
+      return;
+    }
+
+    if (!forgotNewPassword.trim() || forgotNewPassword.length < 6) {
+      setForgotError('New password must be at least 6 characters long.');
+      return;
+    }
+
+    if (forgotNewPassword !== forgotConfirmPassword) {
+      setForgotError('Passwords do not match. Please re-enter.');
+      return;
+    }
+
+    setIsForgotResetting(true);
+    try {
+      const res = await resetPasswordWithOtp(forgotEmail, forgotOtp, forgotNewPassword);
+      if (res.error) {
+        setForgotError(res.error);
+        return;
+      }
+
+      setSignInSuccess(`Password reset successful for ${forgotEmail}! You can now sign in with your new credentials.`);
+      setUsername(forgotEmail);
+      setPassword('');
+      setForgotEmail('');
+      setForgotOtp('');
+      setForgotNewPassword('');
+      setForgotConfirmPassword('');
+      setForgotStep('request');
+      setForgotNotice(null);
+      setActiveTab('signin');
+    } catch {
+      setForgotError('Failed to reset password. Please try again.');
+    } finally {
+      setIsForgotResetting(false);
+    }
+  };
 
   const handleSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -155,6 +243,13 @@ export default function LoginPage() {
         {/* TAB 1: Sign In Form */}
         {activeTab === 'signin' && (
           <form onSubmit={handleSignIn} className="space-y-4 text-xs">
+            {signInSuccess && (
+              <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 text-xs flex items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                <span>{signInSuccess}</span>
+              </div>
+            )}
+
             {signInError && (
               <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-500 text-xs flex items-center gap-2">
                 <AlertCircle className="h-4 w-4 shrink-0" />
@@ -180,19 +275,41 @@ export default function LoginPage() {
             </div>
 
             <div>
-              <label className="block font-semibold text-foreground mb-1.5">
-                Password
-              </label>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="block font-semibold text-foreground">
+                  Password
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setForgotEmail(username.includes('@') ? username : '');
+                    setForgotError(null);
+                    setForgotNotice(null);
+                    setForgotStep('request');
+                    setActiveTab('forgot');
+                  }}
+                  className="text-[11px] text-primary hover:underline font-semibold cursor-pointer"
+                >
+                  Forgot Password?
+                </button>
+              </div>
               <div className="relative">
                 <Lock className="absolute left-3.5 top-3 h-4 w-4 text-muted-foreground" />
                 <input
-                  type="password"
+                  type={showSignInPassword ? 'text' : 'password'}
                   required
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
-                  className="w-full bg-background border border-border rounded-xl pl-10 pr-3 py-2.5 text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary transition-all font-medium text-xs shadow-xs"
+                  className="w-full bg-background border border-border rounded-xl pl-10 pr-10 py-2.5 text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary transition-all font-medium text-xs shadow-xs"
                 />
+                <button
+                  type="button"
+                  onClick={() => setShowSignInPassword(!showSignInPassword)}
+                  className="absolute right-3 top-3 text-muted-foreground hover:text-foreground cursor-pointer"
+                >
+                  {showSignInPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
               </div>
             </div>
 
@@ -205,6 +322,166 @@ export default function LoginPage() {
               <ArrowRight className="h-4 w-4" />
             </button>
           </form>
+        )}
+
+        {/* TAB 3: Forgot Password Form with OTP Verification */}
+        {activeTab === 'forgot' && (
+          <div className="space-y-4 text-xs">
+            <div className="flex items-center justify-between pb-3 border-b border-border">
+              <div className="flex items-center gap-2">
+                <div className="h-8 w-8 rounded-xl bg-primary/10 text-primary flex items-center justify-center">
+                  <KeyRound className="h-4 w-4" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-sm text-foreground">Reset Password</h3>
+                  <p className="text-[11px] text-muted-foreground">Verify OTP to reset your account password</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('signin');
+                  setForgotError(null);
+                  setForgotNotice(null);
+                }}
+                className="text-xs text-primary font-semibold hover:underline cursor-pointer"
+              >
+                Back to Sign In
+              </button>
+            </div>
+
+            {forgotError && (
+              <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-500 text-xs flex items-center gap-2">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                <span>{forgotError}</span>
+              </div>
+            )}
+
+            {forgotNotice && (
+              <div className="p-3 rounded-xl bg-primary/10 border border-primary/25 text-primary text-xs space-y-1">
+                <div className="font-bold flex items-center gap-1.5">
+                  <ShieldCheck className="h-4 w-4" />
+                  <span>Security OTP Code Sent</span>
+                </div>
+                <p className="text-[11px] text-muted-foreground leading-relaxed">
+                  {forgotNotice}
+                </p>
+              </div>
+            )}
+
+            {forgotStep === 'request' ? (
+              <form onSubmit={handleForgotSendOtp} className="space-y-3.5">
+                <div>
+                  <label className="block font-semibold text-foreground mb-1.5">
+                    Registered Email Address *
+                  </label>
+                  <div className="relative">
+                    <Mail className="absolute left-3.5 top-3 h-4 w-4 text-muted-foreground" />
+                    <input
+                      type="email"
+                      required
+                      value={forgotEmail}
+                      onChange={(e) => setForgotEmail(e.target.value)}
+                      placeholder="e.g. editor@chromadiaries.in"
+                      className="w-full bg-background border border-border rounded-xl pl-10 pr-3 py-2.5 text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary text-xs shadow-xs"
+                    />
+                  </div>
+                  <span className="text-[10px] text-muted-foreground mt-1 block">
+                    A 6-digit security OTP will be dispatched to your registered email.
+                  </span>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isForgotSending}
+                  className="w-full py-2.5 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground font-bold text-xs flex items-center justify-center gap-2 shadow-sm transition-all disabled:opacity-50 cursor-pointer"
+                >
+                  <KeyRound className="h-4 w-4" />
+                  <span>{isForgotSending ? 'Sending OTP Code...' : 'Send Security OTP'}</span>
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={handleForgotResetPassword} className="space-y-3.5">
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block font-semibold text-foreground">
+                      6-Digit OTP Code *
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handleForgotSendOtp}
+                      disabled={isForgotSending}
+                      className="text-[10px] text-primary hover:underline font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      Resend Code
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    required
+                    maxLength={6}
+                    value={forgotOtp}
+                    onChange={(e) => setForgotOtp(e.target.value.replace(/\D/g, ''))}
+                    placeholder="e.g. 123456"
+                    className="w-full bg-background border border-border rounded-xl px-3 py-2 text-foreground font-mono text-center tracking-widest text-sm font-bold focus:outline-none focus:ring-1 focus:ring-primary"
+                  />
+                  <span className="text-[10px] text-muted-foreground mt-0.5 block">
+                    Sent to {forgotEmail}. Valid for 10 minutes.
+                  </span>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-foreground mb-1">
+                    New Password *
+                  </label>
+                  <div className="relative">
+                    <Lock className="absolute left-3.5 top-3 h-4 w-4 text-muted-foreground" />
+                    <input
+                      type={showForgotNewPassword ? 'text' : 'password'}
+                      required
+                      value={forgotNewPassword}
+                      onChange={(e) => setForgotNewPassword(e.target.value)}
+                      placeholder="At least 6 characters..."
+                      className="w-full bg-background border border-border rounded-xl pl-10 pr-10 py-2 text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowForgotNewPassword(!showForgotNewPassword)}
+                      className="absolute right-3 top-2.5 text-muted-foreground hover:text-foreground cursor-pointer"
+                    >
+                      {showForgotNewPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-foreground mb-1">
+                    Confirm New Password *
+                  </label>
+                  <div className="relative">
+                    <Lock className="absolute left-3.5 top-3 h-4 w-4 text-muted-foreground" />
+                    <input
+                      type={showForgotNewPassword ? 'text' : 'password'}
+                      required
+                      value={forgotConfirmPassword}
+                      onChange={(e) => setForgotConfirmPassword(e.target.value)}
+                      placeholder="Re-enter new password..."
+                      className="w-full bg-background border border-border rounded-xl pl-10 pr-3 py-2 text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary text-xs"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isForgotResetting || forgotOtp.length !== 6}
+                  className="w-full py-2.5 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground font-bold text-xs flex items-center justify-center gap-2 shadow-sm transition-all disabled:opacity-50 cursor-pointer"
+                >
+                  <CheckCircle2 className="h-4 w-4" />
+                  <span>{isForgotResetting ? 'Resetting Password...' : 'Verify OTP & Reset Password'}</span>
+                </button>
+              </form>
+            )}
+          </div>
         )}
 
         {/* TAB 2: Request to Join Form */}
@@ -280,12 +557,19 @@ export default function LoginPage() {
                   <div className="relative">
                     <Lock className="absolute left-3.5 top-3 h-4 w-4 text-muted-foreground" />
                     <input
-                      type="text"
+                      type={showReqPassword ? 'text' : 'password'}
                       value={reqPassword}
                       onChange={(e) => setReqPassword(e.target.value)}
                       placeholder="Create your initial password"
-                      className="w-full bg-background border border-border rounded-xl pl-10 pr-3 py-2 text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary text-xs shadow-xs"
+                      className="w-full bg-background border border-border rounded-xl pl-10 pr-10 py-2 text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary text-xs shadow-xs"
                     />
+                    <button
+                      type="button"
+                      onClick={() => setShowReqPassword(!showReqPassword)}
+                      className="absolute right-3 top-2.5 text-muted-foreground hover:text-foreground cursor-pointer"
+                    >
+                      {showReqPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
                   </div>
                 </div>
 

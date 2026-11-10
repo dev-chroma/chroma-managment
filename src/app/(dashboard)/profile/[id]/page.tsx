@@ -9,6 +9,7 @@ import { getStatusBadgeClasses } from '@/lib/services/status-engine';
 import { UserAvatar } from '@/components/common/user-avatar';
 import { AvatarPicker } from '@/components/common/avatar-picker';
 import { DeleteAccountModal } from '@/components/profile/delete-account-modal';
+import { RevealPasswordModal } from '@/components/profile/reveal-password-modal';
 import {
   User,
   Mail,
@@ -20,6 +21,7 @@ import {
   Edit3,
   Save,
   Lock,
+  KeyRound,
   Eye,
   EyeOff,
   Sparkles,
@@ -45,8 +47,10 @@ export default function MemberProfilePage() {
   const [fullName, setFullName] = useState(profile?.full_name || '');
   const [email, setEmail] = useState(profile?.email || '');
   const [phone, setPhone] = useState(profile?.phone || '+91 98765 00000');
-  const [password, setPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [revealedPassword, setRevealedPassword] = useState<string | null>(null);
+  const [showRevealModal, setShowRevealModal] = useState(false);
   const [bio, setBio] = useState(profile?.bio || 'Creative contributor at ChromaDiaries Workspace.');
   const [avatarUrl, setAvatarUrl] = useState(profile?.avatar_url || '');
 
@@ -63,9 +67,9 @@ export default function MemberProfilePage() {
       setPhone(profile.phone || '+91 98765 00000');
       setBio(profile.bio || 'Creative contributor at ChromaDiaries Workspace.');
       setAvatarUrl(profile.avatar_url || '');
-      setPassword(getAccountPassword(profile.id) || 'admin@123');
+      setNewPassword('');
     }
-  }, [profile, getAccountPassword]);
+  }, [profile]);
 
   if (!profile) {
     return (
@@ -106,7 +110,7 @@ export default function MemberProfilePage() {
         email: email,
         phone: phone,
         bio: bio,
-        password: password,
+        ...(newPassword.trim() ? { password: newPassword.trim() } : {}),
         avatar_url: avatarUrl,
       });
 
@@ -116,6 +120,7 @@ export default function MemberProfilePage() {
       }
 
       setSaveSuccess(true);
+      setNewPassword('');
       setIsEditing(false);
       setTimeout(() => setSaveSuccess(false), 4000);
     } catch {
@@ -199,6 +204,46 @@ export default function MemberProfilePage() {
         )}
       </div>
 
+      {/* Confidential Credential & OTP Security Section */}
+      {canEdit && (
+        <div className="bg-card border border-border rounded-2xl p-4 md:p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-2xs">
+          <div className="flex items-center gap-3">
+            <div className="h-9 w-9 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
+              <Lock className="h-4 w-4" />
+            </div>
+            <div>
+              <div className="text-xs font-bold text-foreground flex items-center gap-2">
+                <span>Account Password Security</span>
+                <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-muted text-muted-foreground border border-border uppercase">
+                  Protected
+                </span>
+              </div>
+              <p className="text-[11px] text-muted-foreground mt-0.5">
+                Passwords are confidential and hidden. Owners and Admins cannot view credentials until verified via an OTP code sent to <strong className="text-foreground">{profile.email}</strong>.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 self-stretch sm:self-auto justify-end">
+            {revealedPassword ? (
+              <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400">
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                <span className="font-mono font-bold text-xs">{revealedPassword}</span>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setShowRevealModal(true)}
+                className="px-3.5 py-2 rounded-xl bg-primary/10 border border-primary/30 text-primary hover:bg-primary hover:text-primary-foreground text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer shadow-2xs"
+              >
+                <KeyRound className="h-3.5 w-3.5" />
+                <span>Reveal Password (OTP)</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Edit Form Card (Active when isEditing is true) */}
       {isEditing && (
         <form onSubmit={handleSaveProfile} className="bg-card border border-primary/30 rounded-2xl p-6 space-y-4 text-xs animate-in fade-in">
@@ -258,19 +303,18 @@ export default function MemberProfilePage() {
               />
             </div>
 
-            {/* Password */}
+            {/* Password Reset (No OTP required for Admin / Owner) */}
             <div>
               <label className="block font-semibold text-foreground mb-1 flex items-center gap-1.5">
                 <Lock className="h-3.5 w-3.5 text-primary" />
-                <span>Login Password *</span>
+                <span>Reset Account Password (Optional)</span>
               </label>
               <div className="relative">
                 <input
                   type={showPassword ? 'text' : 'password'}
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="admin@123"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="Enter new password to reset..."
                   className="w-full bg-background border border-border rounded-xl pl-3 pr-10 py-2 text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-primary text-xs"
                 />
                 <button
@@ -281,6 +325,9 @@ export default function MemberProfilePage() {
                   {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                 </button>
               </div>
+              <span className="text-[10px] text-muted-foreground mt-1 block">
+                Owners and Department Admins can reset credentials directly without an OTP. Leave blank to keep existing password.
+              </span>
             </div>
           </div>
 
@@ -502,6 +549,18 @@ export default function MemberProfilePage() {
           onClose={() => setShowDeleteModal(false)}
           onConfirmDelete={handleConfirmDeleteAccount}
           expectedPassword={getAccountPassword(profile.id)}
+        />
+      )}
+
+      {/* Security OTP Reveal Password Modal */}
+      {showRevealModal && (
+        <RevealPasswordModal
+          isOpen={showRevealModal}
+          profile={profile}
+          onClose={() => setShowRevealModal(false)}
+          onPasswordRevealed={(pwd) => {
+            setRevealedPassword(pwd);
+          }}
         />
       )}
     </div>

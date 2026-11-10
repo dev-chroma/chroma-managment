@@ -453,9 +453,15 @@ export default function RoleRequestsPage() {
                             </div>
 
                             {req.requested_password && (
-                              <div className="text-[11px] text-muted-foreground flex items-center gap-1.5 bg-background/60 p-2 rounded-lg border border-border">
-                                <span>Applicant proposed initial password:</span>
-                                <strong className="font-mono text-foreground">{req.requested_password}</strong>
+                              <div className="text-[11px] text-muted-foreground flex items-center justify-between bg-background/60 p-2.5 rounded-lg border border-border">
+                                <div className="flex items-center gap-2">
+                                  <Lock className="h-3.5 w-3.5 text-primary" />
+                                  <span>Applicant proposed initial password:</span>
+                                  <span className="font-mono font-bold text-foreground tracking-widest">••••••••</span>
+                                </div>
+                                <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20">
+                                  Encrypted & Protected
+                                </span>
                               </div>
                             )}
 

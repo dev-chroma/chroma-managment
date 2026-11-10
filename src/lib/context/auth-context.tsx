@@ -6,6 +6,7 @@ import { INITIAL_PROFILES } from '@/lib/mock/initial-data';
 import { createClient, isSupabaseConfigured } from '@/lib/supabase/client';
 import { useRouter, usePathname } from 'next/navigation';
 import { recordAuditLog } from '@/lib/services/audit-service';
+import { dispatchOtp, verifyOtp } from '@/lib/services/otp-service';
 
 interface UserAccount extends Profile {
   password?: string;
@@ -44,6 +45,10 @@ interface AuthContextType {
   toggleUserActive: (userId: string) => Promise<boolean>;
   deleteAccount: (userId: string) => Promise<{ error?: string; success?: boolean }>;
   getAccountPassword: (userId: string) => string;
+  requestPasswordResetOtp: (email: string) => Promise<{ success?: boolean; error?: string; code?: string; message?: string }>;
+  resetPasswordWithOtp: (email: string, otp: string, newPassword: string) => Promise<{ success?: boolean; error?: string }>;
+  requestPasswordRevealOtp: (userId: string) => Promise<{ success?: boolean; error?: string; code?: string; message?: string; email?: string }>;
+  verifyPasswordRevealOtp: (userId: string, otp: string) => Promise<{ success?: boolean; error?: string; password?: string }>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -450,6 +455,65 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return acc?.password || 'admin@123';
   };
 
+  const requestPasswordResetOtp = async (
+    email: string
+  ): Promise<{ success?: boolean; error?: string; code?: string; message?: string }> => {
+    const cleanEmail = email.trim().toLowerCase();
+    const target = profiles.find((p) => p.email.toLowerCase() === cleanEmail);
+    if (!target) {
+      return { error: 'No account found with this registered email address.' };
+    }
+    const res = dispatchOtp(cleanEmail, 'forgot_password', target.full_name);
+    return { success: true, code: res.code, message: res.message };
+  };
+
+  const resetPasswordWithOtp = async (
+    email: string,
+    otp: string,
+    newPassword: string
+  ): Promise<{ success?: boolean; error?: string }> => {
+    const cleanEmail = email.trim().toLowerCase();
+    const target = profiles.find((p) => p.email.toLowerCase() === cleanEmail);
+    if (!target) {
+      return { error: 'Account not found.' };
+    }
+    const verifyRes = verifyOtp(cleanEmail, 'forgot_password', otp, target.full_name);
+    if (!verifyRes.success) {
+      return { error: verifyRes.error || 'Invalid OTP code.' };
+    }
+    const updateRes = await updateAccount(target.id, { password: newPassword });
+    if (updateRes.error) {
+      return { error: updateRes.error };
+    }
+    return { success: true };
+  };
+
+  const requestPasswordRevealOtp = async (
+    userId: string
+  ): Promise<{ success?: boolean; error?: string; code?: string; message?: string; email?: string }> => {
+    const target = profiles.find((p) => p.id === userId);
+    if (!target) {
+      return { error: 'Account not found.' };
+    }
+    const res = dispatchOtp(target.email, 'reveal_password', target.full_name);
+    return { success: true, code: res.code, message: res.message, email: target.email };
+  };
+
+  const verifyPasswordRevealOtp = async (
+    userId: string,
+    otp: string
+  ): Promise<{ success?: boolean; error?: string; password?: string }> => {
+    const target = profiles.find((p) => p.id === userId);
+    if (!target) {
+      return { error: 'Account not found.' };
+    }
+    const verifyRes = verifyOtp(target.email, 'reveal_password', otp, target.full_name);
+    if (!verifyRes.success) {
+      return { error: verifyRes.error || 'Invalid OTP code.' };
+    }
+    return { success: true, password: target.password || 'admin@123' };
+  };
+
   return (
     <AuthContext.Provider
       value={{
@@ -464,6 +528,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         deleteAccount,
         toggleUserActive,
         getAccountPassword,
+        requestPasswordResetOtp,
+        resetPasswordWithOtp,
+        requestPasswordRevealOtp,
+        verifyPasswordRevealOtp,
       }}
     >
       {children}

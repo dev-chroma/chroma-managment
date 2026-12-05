@@ -15,6 +15,7 @@ import {
   LedgerEntry,
   StudentDonation,
   MoneyHolding,
+  DebtEntry,
   FinanceSheetConfig,
   WorkspaceTodo,
   Programme,
@@ -316,6 +317,8 @@ export const INITIAL_STUDENT_DONATIONS: StudentDonation[] = [
 
 export const INITIAL_TODOS: WorkspaceTodo[] = [];
 
+export const INITIAL_DEBT_ENTRIES: DebtEntry[] = [];
+
 export const INITIAL_FINANCE_SHEET_CONFIG: FinanceSheetConfig = {
   google_sheet_url: 'https://docs.google.com/spreadsheets/d/1564XeP3YF0o7KzM26-QQjamjNal19tL-hl_nSFv0p9M/edit?pli=1&gid=1406636620#gid=1406636620',
   google_sheet_csv_url: 'https://docs.google.com/spreadsheets/d/1564XeP3YF0o7KzM26-QQjamjNal19tL-hl_nSFv0p9M/export?format=csv',
@@ -323,6 +326,7 @@ export const INITIAL_FINANCE_SHEET_CONFIG: FinanceSheetConfig = {
   ledger_sheet_name: 'Income & Expense',
   ss1_sheet_name: 'SS1 (250)',
   ss2_sheet_name: 'SS2 (250)',
+  debt_sheet_name: 'Debt',
   auto_sync: true,
   last_synced_at: now.toISOString(),
 };

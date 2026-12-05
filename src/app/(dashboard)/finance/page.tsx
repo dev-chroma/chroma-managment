@@ -4,7 +4,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { useData } from '@/lib/context/data-context';
 import { useAuth } from '@/lib/context/auth-context';
 import { useFinancialClearance } from '@/lib/services/financial-clearance-service';
-import { LedgerEntry, StudentDonation, MoneyHolding } from '@/types/database';
+import { LedgerEntry, StudentDonation, MoneyHolding, DebtEntry } from '@/types/database';
 import {
   exportLedgerToExcel,
   exportLedgerToPdf,
@@ -41,6 +41,7 @@ import {
   Code,
   Copy,
   Check,
+  Scale,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { format } from 'date-fns';
@@ -49,7 +50,7 @@ import { TwoStepDeleteModal } from '@/components/common/two-step-delete-modal';
 const FALLBACK_SHEET_URL = 'https://docs.google.com/spreadsheets/d/1564XeP3YF0o7KzM26-QQjamjNal19tL-hl_nSFv0p9M/edit?pli=1&gid=1406636620#gid=1406636620';
 
 const APPS_SCRIPT_CODE = `// ChromaDiaries Financial Multi-Tab Sync Script
-// Supports: "Income & Expense" (Ledger Book), "SS1 (250)", and "SS2 (250)"
+// Supports: "Income & Expense" (Ledger Book), "SS1 (250)", "SS2 (250)", and "Debt"
 // Automatically ignores other workbook tabs (e.g. Party Fund, Sheet5).
 
 function resolveSheet(ss, requested) {
@@ -64,6 +65,9 @@ function resolveSheet(ss, requested) {
   }
   if (lower === 'ss2' || lower === 'ss2 (250)') {
     return ss.getSheetByName('SS2 (250)') || ss.getSheetByName('SS2');
+  }
+  if (lower === 'debt' || lower === 'debts' || lower === 'debt & credit') {
+    return ss.getSheetByName('Debt') || ss.getSheetByName('Debts');
   }
   return (
     ss.getSheetByName('Income & Expense') ||
@@ -115,6 +119,51 @@ function upsertStudentRow(sheet, student) {
   }
 }
 
+function upsertDebtRow(sheet, debt) {
+  var data = sheet.getDataRange().getValues();
+  var serialNo = debt.serial_no !== undefined && debt.serial_no !== null && debt.serial_no !== '' ? Number(debt.serial_no) : null;
+  var name = String(debt.name || '').trim();
+  var type = String(debt.type || '').trim();
+  var amount = Math.max(0, Number(debt.amount || 0));
+  var paid = Math.max(0, Number(debt.paid || 0));
+  var balance = Math.max(0, amount - paid);
+  var status = String(debt.status || 'Debt').toLowerCase() === 'credit' ? 'Credit' : 'Debt';
+
+  var foundRow = -1;
+  for (var i = 1; i < data.length; i++) {
+    var rowNo = Number(data[i][0]);
+    var rowName = String(data[i][1] || '').trim().toLowerCase();
+    var rowType = String(data[i][2] || '').trim().toLowerCase();
+    if (serialNo && rowNo === serialNo) {
+      foundRow = i + 1;
+      break;
+    }
+    if (name && rowName === name.toLowerCase() && rowType === type.toLowerCase()) {
+      foundRow = i + 1;
+      break;
+    }
+  }
+
+  if (foundRow > 0) {
+    sheet.getRange(foundRow, 2).setValue(name);
+    sheet.getRange(foundRow, 3).setValue(type);
+    sheet.getRange(foundRow, 4).setValue(amount);
+    sheet.getRange(foundRow, 5).setValue(paid > 0 ? paid : '');
+    sheet.getRange(foundRow, 6).setValue(balance);
+    sheet.getRange(foundRow, 7).setValue(status);
+    return foundRow;
+  } else {
+    var maxNo = 0;
+    for (var j = 1; j < data.length; j++) {
+      var n = Number(data[j][0]);
+      if (!isNaN(n) && n > maxNo) maxNo = n;
+    }
+    var nextNo = serialNo || (maxNo + 1);
+    sheet.appendRow([nextNo, name, type, amount, paid > 0 ? paid : '', balance, status]);
+    return data.length + 1;
+  }
+}
+
 function doPost(e) {
   try {
     var body = JSON.parse(e.postData.contents);
@@ -142,6 +191,64 @@ function doPost(e) {
         upsertStudentRow(targetSheet, st);
       });
       return ContentService.createTextOutput(JSON.stringify({ success: true, count: students.length, sheet: targetSheet.getName() }))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+
+    if (body.action === 'push_debt') {
+      var debtSheet = resolveSheet(ss, body.sheet || 'Debt');
+      if (!debtSheet) {
+        return ContentService.createTextOutput(JSON.stringify({ success: false, error: 'Debt tab not found' }))
+          .setMimeType(ContentService.MimeType.JSON);
+      }
+      var debtRowNum = upsertDebtRow(debtSheet, body.debt || body);
+      return ContentService.createTextOutput(JSON.stringify({ success: true, updatedRow: debtRowNum, sheet: debtSheet.getName() }))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+
+    if (body.action === 'delete_debt') {
+      var delSheet = resolveSheet(ss, body.sheet || 'Debt');
+      if (!delSheet) {
+        return ContentService.createTextOutput(JSON.stringify({ success: false, error: 'Debt tab not found' }))
+          .setMimeType(ContentService.MimeType.JSON);
+      }
+      var d = body.debt || {};
+      var dData = delSheet.getDataRange().getValues();
+      var delSerial = d.serial_no ? Number(d.serial_no) : null;
+      var delName = String(d.name || '').trim().toLowerCase();
+      var deleted = false;
+      for (var r = dData.length - 1; r >= 1; r--) {
+        if ((delSerial && Number(dData[r][0]) === delSerial) || (delName && String(dData[r][1] || '').trim().toLowerCase() === delName)) {
+          delSheet.deleteRow(r + 1);
+          deleted = true;
+          break;
+        }
+      }
+      return ContentService.createTextOutput(JSON.stringify({ success: true, deleted: deleted, sheet: delSheet.getName() }))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+
+    if (body.action === 'sync_debts') {
+      var syncDebtSheet = resolveSheet(ss, body.sheet || 'Debt');
+      if (!syncDebtSheet) {
+        return ContentService.createTextOutput(JSON.stringify({ success: false, error: 'Debt tab not found' }))
+          .setMimeType(ContentService.MimeType.JSON);
+      }
+      var debts = Array.isArray(body.debts) ? body.debts : [];
+      var lastRow = syncDebtSheet.getLastRow();
+      if (lastRow > 1) {
+        syncDebtSheet.getRange(2, 1, lastRow - 1, 7).clearContent();
+      }
+      if (debts.length > 0) {
+        var rowsToWrite = debts.map(function(item, idx) {
+          var amt = Math.max(0, Number(item.amount || 0));
+          var pd = Math.max(0, Number(item.paid || 0));
+          var bal = Math.max(0, amt - pd);
+          var st = String(item.status || 'Debt').toLowerCase() === 'credit' ? 'Credit' : 'Debt';
+          return [item.serial_no || (idx + 1), item.name || '', item.type || '', amt, pd > 0 ? pd : '', bal, st];
+        });
+        syncDebtSheet.getRange(2, 1, rowsToWrite.length, 7).setValues(rowsToWrite);
+      }
+      return ContentService.createTextOutput(JSON.stringify({ success: true, count: debts.length, sheet: syncDebtSheet.getName() }))
         .setMimeType(ContentService.MimeType.JSON);
     }
 
@@ -176,6 +283,7 @@ export default function FinancialWorkspacePage() {
     ledgerEntries,
     studentDonations,
     moneyHoldings,
+    debtEntries,
     sheetConfig,
     updateSheetConfig,
     addLedgerEntry,
@@ -189,18 +297,25 @@ export default function FinancialWorkspacePage() {
     deleteMoneyHolding,
     syncFromGoogleSheet,
     syncStudentDonationsFromSheet,
+    addDebtEntry,
+    updateDebtEntry,
+    deleteDebtEntry,
+    syncDebtsFromSheet,
+    pushDebtsToSheet,
   } = useData();
 
   const connectedSheetUrl = sheetConfig.google_sheet_url || FALLBACK_SHEET_URL;
   const ledgerTabName = sheetConfig.ledger_sheet_name || 'Income & Expense';
   const ss1TabName = sheetConfig.ss1_sheet_name || 'SS1 (250)';
   const ss2TabName = sheetConfig.ss2_sheet_name || 'SS2 (250)';
+  const debtTabName = sheetConfig.debt_sheet_name || 'Debt';
 
   const [cfgSheetUrl, setCfgSheetUrl] = useState(sheetConfig.google_sheet_url || '');
   const [cfgWebhookUrl, setCfgWebhookUrl] = useState(sheetConfig.apps_script_url || '');
   const [cfgLedgerTab, setCfgLedgerTab] = useState(ledgerTabName);
   const [cfgSs1Tab, setCfgSs1Tab] = useState(ss1TabName);
   const [cfgSs2Tab, setCfgSs2Tab] = useState(ss2TabName);
+  const [cfgDebtTab, setCfgDebtTab] = useState(debtTabName);
   const [cfgSavedMsg, setCfgSavedMsg] = useState<string | null>(null);
 
   const { role, user } = useAuth();
@@ -213,7 +328,7 @@ export default function FinancialWorkspacePage() {
     (role === 'admin' && user?.department_id?.startsWith('d6666666'));
 
   // Active Main Tab
-  const [activeTab, setActiveTab] = useState<'ledger' | 'holdings' | 'donations' | 'verification'>('ledger');
+  const [activeTab, setActiveTab] = useState<'ledger' | 'holdings' | 'donations' | 'debt' | 'verification'>('ledger');
 
   // Search & Filter State
   const [ledgerSearch, setLedgerSearch] = useState('');
@@ -225,6 +340,23 @@ export default function FinancialWorkspacePage() {
   const [donationSearch, setDonationSearch] = useState('');
   const [donationStatusFilter, setDonationStatusFilter] = useState<'all' | 'paid' | 'partial' | 'pending'>('all');
   const [donationAdditionFilter, setDonationAdditionFilter] = useState<'all' | 'Added' | 'Not Added'>('all');
+
+  // Debt & Credit Filters & Modal State
+  const [debtSearch, setDebtSearch] = useState('');
+  const [debtStatusFilter, setDebtStatusFilter] = useState<'all' | 'Debt' | 'Credit'>('all');
+  const [debtPaymentFilter, setDebtPaymentFilter] = useState<'all' | 'pending' | 'cleared'>('all');
+  const [debtTypeFilter, setDebtTypeFilter] = useState<string>('all');
+  const [isAddDebtOpen, setIsAddDebtOpen] = useState(false);
+  const [editingDebt, setEditingDebt] = useState<DebtEntry | null>(null);
+  const [debtFormName, setDebtFormName] = useState('');
+  const [debtFormType, setDebtFormType] = useState('Book Due');
+  const [debtFormCustomType, setDebtFormCustomType] = useState('');
+  const [debtFormStatus, setDebtFormStatus] = useState<'Debt' | 'Credit'>('Debt');
+  const [debtFormAmount, setDebtFormAmount] = useState<string>('150');
+  const [debtFormPaid, setDebtFormPaid] = useState<string>('0');
+  const [isSyncingDebt, setIsSyncingDebt] = useState<'pull' | 'push' | null>(null);
+  const [debtSyncFeedback, setDebtSyncFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [hasAutoSyncedDebt, setHasAutoSyncedDebt] = useState(false);
 
   // Student Verification Portal Search
   const [portalSearch, setPortalSearch] = useState('');
@@ -500,6 +632,239 @@ export default function FinancialWorkspacePage() {
     });
   }, [studentDonations, portalSearch, portalSheetFilter, portalPaymentFilter, portalAdditionFilter]);
 
+  // --- DEBT & CREDIT CALCULATIONS, GROUPING BY TYPE & SHEET SYNC ---
+  useEffect(() => {
+    if (!hasAutoSyncedDebt && (activeTab === 'debt' || debtEntries.length === 0)) {
+      setHasAutoSyncedDebt(true);
+      syncDebtsFromSheet().catch(() => {});
+    }
+  }, [activeTab, debtEntries.length, hasAutoSyncedDebt, syncDebtsFromSheet]);
+
+  const allDebtTypes = useMemo(() => {
+    const typeSet = new Set<string>();
+    debtEntries.forEach((d) => {
+      typeSet.add((d.type || '').trim() || 'Uncategorized');
+    });
+    return Array.from(typeSet).sort((a, b) => {
+      if (a === 'Uncategorized') return 1;
+      if (b === 'Uncategorized') return -1;
+      return a.localeCompare(b);
+    });
+  }, [debtEntries]);
+
+  const debtTotals = useMemo(() => {
+    let debtAmount = 0;
+    let debtPaid = 0;
+    let debtBalance = 0;
+    let debtCount = 0;
+
+    let creditAmount = 0;
+    let creditPaid = 0;
+    let creditBalance = 0;
+    let creditCount = 0;
+
+    let clearedCount = 0;
+    let pendingCount = 0;
+
+    debtEntries.forEach((d) => {
+      const amt = Math.max(0, Number(d.amount) || 0);
+      const pd = Math.max(0, Number(d.paid) || 0);
+      const bal = Math.max(0, d.balance !== undefined ? Number(d.balance) : amt - pd);
+
+      if (d.status === 'Credit') {
+        creditAmount += amt;
+        creditPaid += pd;
+        creditBalance += bal;
+        creditCount += 1;
+      } else {
+        debtAmount += amt;
+        debtPaid += pd;
+        debtBalance += bal;
+        debtCount += 1;
+      }
+
+      if (bal <= 0) clearedCount += 1;
+      else pendingCount += 1;
+    });
+
+    return {
+      debtAmount,
+      debtPaid,
+      debtBalance,
+      debtCount,
+      creditAmount,
+      creditPaid,
+      creditBalance,
+      creditCount,
+      totalAmount: debtAmount + creditAmount,
+      totalPaid: debtPaid + creditPaid,
+      totalBalance: debtBalance + creditBalance,
+      netBalance: creditBalance - debtBalance,
+      clearedCount,
+      pendingCount,
+    };
+  }, [debtEntries]);
+
+  const filteredDebts = useMemo(() => {
+    return debtEntries.filter((d) => {
+      const normalizedType = (d.type || '').trim() || 'Uncategorized';
+      const bal = Math.max(0, d.balance !== undefined ? Number(d.balance) : (Number(d.amount) || 0) - (Number(d.paid) || 0));
+
+      if (debtStatusFilter !== 'all' && d.status !== debtStatusFilter) return false;
+      if (debtPaymentFilter === 'pending' && bal <= 0) return false;
+      if (debtPaymentFilter === 'cleared' && bal > 0) return false;
+      if (debtTypeFilter !== 'all' && normalizedType !== debtTypeFilter) return false;
+
+      if (!debtSearch.trim()) return true;
+      const q = debtSearch.toLowerCase();
+      return (
+        d.name?.toLowerCase().includes(q) ||
+        normalizedType.toLowerCase().includes(q) ||
+        d.status?.toLowerCase().includes(q) ||
+        (d.serial_no !== null && d.serial_no !== undefined && String(d.serial_no).includes(q))
+      );
+    });
+  }, [debtEntries, debtSearch, debtStatusFilter, debtPaymentFilter, debtTypeFilter]);
+
+  const groupedDebtsByType = useMemo(() => {
+    const map = new Map<string, DebtEntry[]>();
+    filteredDebts.forEach((d) => {
+      const key = (d.type || '').trim() || 'Uncategorized';
+      if (!map.has(key)) map.set(key, []);
+      map.get(key)!.push(d);
+    });
+
+    return Array.from(map.entries())
+      .sort(([a], [b]) => {
+        if (a === 'Uncategorized') return 1;
+        if (b === 'Uncategorized') return -1;
+        return a.localeCompare(b);
+      })
+      .map(([typeName, items]) => {
+        let debtAmt = 0;
+        let debtBal = 0;
+        let debtCnt = 0;
+        let creditAmt = 0;
+        let creditBal = 0;
+        let creditCnt = 0;
+        let totalAmt = 0;
+        let totalPaid = 0;
+        let totalBal = 0;
+
+        items.forEach((item) => {
+          const amt = Math.max(0, Number(item.amount) || 0);
+          const pd = Math.max(0, Number(item.paid) || 0);
+          const bal = Math.max(0, item.balance !== undefined ? Number(item.balance) : amt - pd);
+          totalAmt += amt;
+          totalPaid += pd;
+          totalBal += bal;
+          if (item.status === 'Credit') {
+            creditAmt += amt;
+            creditBal += bal;
+            creditCnt += 1;
+          } else {
+            debtAmt += amt;
+            debtBal += bal;
+            debtCnt += 1;
+          }
+        });
+
+        return {
+          typeName,
+          items,
+          debtAmt,
+          debtBal,
+          debtCnt,
+          creditAmt,
+          creditBal,
+          creditCnt,
+          totalAmt,
+          totalPaid,
+          totalBal,
+        };
+      });
+  }, [filteredDebts]);
+
+  const handleSyncDebtFromSheet = async () => {
+    setIsSyncingDebt('pull');
+    setDebtSyncFeedback(null);
+    try {
+      const res = await syncDebtsFromSheet();
+      if (res.success) {
+        setDebtSyncFeedback({
+          type: 'success',
+          text: `Synced ${res.count} records live from "${debtTabName}" tab!`,
+        });
+      } else {
+        setDebtSyncFeedback({
+          type: 'error',
+          text: res.error || `Failed to sync "${debtTabName}" tab.`,
+        });
+      }
+    } catch (err: any) {
+      setDebtSyncFeedback({
+        type: 'error',
+        text: err?.message || 'Error syncing debt sheet.',
+      });
+    } finally {
+      setIsSyncingDebt(null);
+      setTimeout(() => setDebtSyncFeedback(null), 6000);
+    }
+  };
+
+  const handlePushDebtToSheet = async () => {
+    setIsSyncingDebt('push');
+    setDebtSyncFeedback(null);
+    try {
+      const res = await pushDebtsToSheet();
+      if (res.success) {
+        setDebtSyncFeedback({
+          type: 'success',
+          text: `Saved all ${debtEntries.length} records to Google Sheet "${debtTabName}" tab!`,
+        });
+      } else {
+        setDebtSyncFeedback({
+          type: 'error',
+          text: res.error || `Failed to save to "${debtTabName}" tab.`,
+        });
+      }
+    } catch (err: any) {
+      setDebtSyncFeedback({
+        type: 'error',
+        text: err?.message || 'Error pushing debt records.',
+      });
+    } finally {
+      setIsSyncingDebt(null);
+      setTimeout(() => setDebtSyncFeedback(null), 6000);
+    }
+  };
+
+  const openAddDebtModal = (presetType?: string) => {
+    setEditingDebt(null);
+    setDebtFormName('');
+    const defaultType = presetType && presetType !== 'Uncategorized'
+      ? presetType
+      : allDebtTypes.find((t) => t !== 'Uncategorized') || 'Book Due';
+    setDebtFormType(defaultType);
+    setDebtFormCustomType('');
+    setDebtFormStatus('Debt');
+    setDebtFormAmount('150');
+    setDebtFormPaid('0');
+    setIsAddDebtOpen(true);
+  };
+
+  const openEditDebtModal = (entry: DebtEntry) => {
+    setEditingDebt(entry);
+    setDebtFormName(entry.name || '');
+    const normalized = (entry.type || '').trim() || 'Uncategorized';
+    setDebtFormType(normalized);
+    setDebtFormCustomType('');
+    setDebtFormStatus(entry.status === 'Credit' ? 'Credit' : 'Debt');
+    setDebtFormAmount(String(entry.amount ?? 0));
+    setDebtFormPaid(String(entry.paid ?? 0));
+    setIsAddDebtOpen(true);
+  };
+
   // --- ACTIONS ---
   const handleTriggerSync = async () => {
     setIsSyncing(true);
@@ -588,6 +953,7 @@ export default function FinancialWorkspacePage() {
                 setCfgLedgerTab(ledgerTabName);
                 setCfgSs1Tab(ss1TabName);
                 setCfgSs2Tab(ss2TabName);
+                setCfgDebtTab(debtTabName);
                 setCfgSavedMsg(null);
                 setIsScriptModalOpen(true);
               }}
@@ -758,6 +1124,27 @@ export default function FinancialWorkspacePage() {
           <span className={cn('text-[10px] px-1.5 py-0.5 rounded-full font-mono', activeTab === 'donations' ? 'bg-white/20 text-white' : 'bg-muted text-muted-foreground')}>
             {studentDonations.length}
           </span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('debt')}
+          className={cn(
+            'flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold transition-all cursor-pointer shrink-0',
+            activeTab === 'debt'
+              ? 'bg-primary text-primary-foreground shadow-xs'
+              : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+          )}
+        >
+          <Scale className="h-4 w-4" />
+          <span>Debt &amp; Credit</span>
+          <span className={cn('text-[10px] px-1.5 py-0.5 rounded-full font-mono', activeTab === 'debt' ? 'bg-white/20 text-white' : 'bg-muted text-muted-foreground')}>
+            {debtEntries.length}
+          </span>
+          {debtTotals.totalBalance > 0 && (
+            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-rose-500 text-white font-bold">
+              ₹{debtTotals.totalBalance.toLocaleString('en-IN')}
+            </span>
+          )}
         </button>
 
         <button
@@ -1813,6 +2200,466 @@ export default function FinancialWorkspacePage() {
       )}
 
       {/* ===================================================================== */}
+      {/* TAB 5: DEBT & CREDIT (GROUPED BY TYPE, 2-WAY GOOGLE SHEET SYNC)        */}
+      {/* ===================================================================== */}
+      {activeTab === 'debt' && (
+        <div className="space-y-6">
+          {/* Top Sheet Sync & Actions Bar */}
+          <div className="bg-card border border-border rounded-2xl p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs shadow-2xs">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-bold">
+                <FileSpreadsheet className="h-4 w-4" />
+                <span>Sheet Tab: {debtTabName}</span>
+                <a
+                  href={connectedSheetUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="hover:opacity-80"
+                  title="Open Google Sheet"
+                >
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+              </div>
+              <span className="text-[11px] text-muted-foreground font-semibold">
+                {groupedDebtsByType.length} {groupedDebtsByType.length === 1 ? 'Group' : 'Groups'} · {filteredDebts.length} of {debtEntries.length} Records
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={handleSyncDebtFromSheet}
+                disabled={isSyncingDebt !== null}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-bold transition-all cursor-pointer disabled:opacity-50"
+                title={`Retrieve latest records from "${debtTabName}" sheet tab`}
+              >
+                <RefreshCw className={cn('h-3.5 w-3.5', isSyncingDebt === 'pull' && 'animate-spin')} />
+                <span>{isSyncingDebt === 'pull' ? 'Syncing...' : `Sync ${debtTabName} Sheet`}</span>
+              </button>
+
+              {isFinancialController && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handlePushDebtToSheet}
+                    disabled={isSyncingDebt !== null}
+                    className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-blue-500/30 bg-blue-500/10 hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 font-bold transition-all cursor-pointer disabled:opacity-50"
+                    title={`Save all Debt & Credit records back to "${debtTabName}" sheet tab`}
+                  >
+                    <RefreshCw className={cn('h-3.5 w-3.5', isSyncingDebt === 'push' && 'animate-spin')} />
+                    <span>{isSyncingDebt === 'push' ? 'Saving...' : 'Push to Sheet'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openAddDebtModal()}
+                    className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-primary text-primary-foreground font-bold hover:bg-primary/90 transition-all cursor-pointer shadow-xs"
+                  >
+                    <Plus className="h-4 w-4" />
+                    <span>Add Debt / Credit</span>
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* Debt Sync Feedback */}
+          {debtSyncFeedback && (
+            <div
+              className={cn(
+                'p-3 rounded-2xl border text-xs flex items-center justify-between gap-3 animate-in fade-in',
+                debtSyncFeedback.type === 'success'
+                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-800 dark:text-emerald-300'
+                  : 'bg-rose-500/10 border-rose-500/30 text-rose-800 dark:text-rose-300'
+              )}
+            >
+              <div className="flex items-center gap-2 font-semibold">
+                {debtSyncFeedback.type === 'success' ? (
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                ) : (
+                  <AlertCircle className="h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+                )}
+                <span>{debtSyncFeedback.text}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDebtSyncFeedback(null)}
+                className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* 4 Summary KPI Cards: Total Debt, Total Credit, Pending Balance, Total Paid/Cleared */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
+            <div className="p-4 rounded-3xl bg-card border border-rose-500/25 space-y-1.5 shadow-2xs">
+              <span className="text-[11px] font-bold text-rose-600 dark:text-rose-400 flex items-center justify-between">
+                <span>Total Debt</span>
+                <span className="px-2 py-0.5 rounded-full bg-rose-500/10 text-[10px] font-mono">
+                  {debtTotals.debtCount} entries
+                </span>
+              </span>
+              <div className="text-2xl font-black text-rose-600 dark:text-rose-400">
+                ₹{debtTotals.debtAmount.toLocaleString('en-IN')}
+              </div>
+              <div className="flex items-center justify-between text-[10px] font-semibold pt-1 border-t border-border/60">
+                <span className="text-emerald-600 dark:text-emerald-400">Paid: ₹{debtTotals.debtPaid.toLocaleString('en-IN')}</span>
+                <span className="text-rose-600 dark:text-rose-400">Bal: ₹{debtTotals.debtBalance.toLocaleString('en-IN')}</span>
+              </div>
+            </div>
+
+            <div className="p-4 rounded-3xl bg-card border border-emerald-500/25 space-y-1.5 shadow-2xs">
+              <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 flex items-center justify-between">
+                <span>Total Credit</span>
+                <span className="px-2 py-0.5 rounded-full bg-emerald-500/10 text-[10px] font-mono">
+                  {debtTotals.creditCount} entries
+                </span>
+              </span>
+              <div className="text-2xl font-black text-emerald-600 dark:text-emerald-400">
+                ₹{debtTotals.creditAmount.toLocaleString('en-IN')}
+              </div>
+              <div className="flex items-center justify-between text-[10px] font-semibold pt-1 border-t border-border/60">
+                <span className="text-emerald-600 dark:text-emerald-400">Paid: ₹{debtTotals.creditPaid.toLocaleString('en-IN')}</span>
+                <span className="text-amber-600 dark:text-amber-400">Bal: ₹{debtTotals.creditBalance.toLocaleString('en-IN')}</span>
+              </div>
+            </div>
+
+            <div className="p-4 rounded-3xl bg-card border border-amber-500/25 space-y-1.5 shadow-2xs">
+              <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400 flex items-center justify-between">
+                <span>Total Pending Balance</span>
+                <Scale className="h-3.5 w-3.5 text-amber-500" />
+              </span>
+              <div className="text-2xl font-black text-amber-600 dark:text-amber-400">
+                ₹{debtTotals.totalBalance.toLocaleString('en-IN')}
+              </div>
+              <div className="flex items-center justify-between text-[10px] font-semibold pt-1 border-t border-border/60">
+                <span className="text-rose-600 dark:text-rose-400">Debt: ₹{debtTotals.debtBalance.toLocaleString('en-IN')}</span>
+                <span className="text-emerald-600 dark:text-emerald-400">Credit: ₹{debtTotals.creditBalance.toLocaleString('en-IN')}</span>
+              </div>
+            </div>
+
+            <div className="p-4 rounded-3xl bg-card border border-border space-y-1.5 shadow-2xs">
+              <span className="text-[11px] font-bold text-muted-foreground flex items-center justify-between">
+                <span>Total Paid / Cleared</span>
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+              </span>
+              <div className="text-2xl font-black text-foreground">
+                ₹{debtTotals.totalPaid.toLocaleString('en-IN')}
+              </div>
+              <div className="flex items-center justify-between text-[10px] font-semibold pt-1 border-t border-border/60">
+                <span className="text-emerald-600 dark:text-emerald-400">{debtTotals.clearedCount} Cleared</span>
+                <span className="text-rose-600 dark:text-rose-400">{debtTotals.pendingCount} Pending</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Filters Bar */}
+          <div className="bg-card border border-border rounded-2xl p-3 space-y-3 text-xs shadow-2xs">
+            <div className="flex flex-col md:flex-row md:items-center gap-2.5">
+              <div className="flex items-center gap-2 flex-1 bg-muted/40 border border-border rounded-xl px-3 py-2">
+                <Search className="h-4 w-4 text-muted-foreground shrink-0" />
+                <input
+                  type="text"
+                  value={debtSearch}
+                  onChange={(e) => setDebtSearch(e.target.value)}
+                  placeholder="Search by Name, Type, N.o or Status..."
+                  className="bg-transparent border-none outline-none w-full text-foreground placeholder:text-muted-foreground text-xs"
+                />
+                {debtSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setDebtSearch('')}
+                    className="text-muted-foreground hover:text-foreground cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                {/* Status Filter (Debt / Credit) */}
+                <div className="flex items-center bg-muted/50 p-1 rounded-xl border border-border">
+                  {(['all', 'Debt', 'Credit'] as const).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setDebtStatusFilter(st)}
+                      className={cn(
+                        'px-2.5 py-1 rounded-lg font-bold text-[11px] transition-all cursor-pointer',
+                        debtStatusFilter === st
+                          ? st === 'Debt'
+                            ? 'bg-rose-600 text-white shadow-2xs'
+                            : st === 'Credit'
+                            ? 'bg-emerald-600 text-white shadow-2xs'
+                            : 'bg-primary text-primary-foreground shadow-2xs'
+                          : 'text-muted-foreground hover:text-foreground'
+                      )}
+                    >
+                      {st === 'all' ? 'All Status' : st}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Payment State Filter */}
+                <div className="flex items-center bg-muted/50 p-1 rounded-xl border border-border">
+                  {(['all', 'pending', 'cleared'] as const).map((pf) => (
+                    <button
+                      key={pf}
+                      type="button"
+                      onClick={() => setDebtPaymentFilter(pf)}
+                      className={cn(
+                        'px-2.5 py-1 rounded-lg font-bold text-[11px] capitalize transition-all cursor-pointer',
+                        debtPaymentFilter === pf
+                          ? 'bg-foreground text-background shadow-2xs'
+                          : 'text-muted-foreground hover:text-foreground'
+                      )}
+                    >
+                      {pf === 'all' ? 'All Payments' : pf}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Type Section Filter Pills */}
+            {allDebtTypes.length > 0 && (
+              <div className="flex items-center gap-1.5 flex-wrap pt-2 border-t border-border/60">
+                <span className="text-[11px] font-bold text-muted-foreground flex items-center gap-1 mr-1">
+                  <Layers className="h-3.5 w-3.5" />
+                  <span>Type Groups:</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setDebtTypeFilter('all')}
+                  className={cn(
+                    'px-2.5 py-1 rounded-full text-[11px] font-bold transition-all cursor-pointer border',
+                    debtTypeFilter === 'all'
+                      ? 'bg-primary text-primary-foreground border-primary'
+                      : 'bg-muted/40 text-muted-foreground border-border hover:text-foreground'
+                  )}
+                >
+                  All Types ({debtEntries.length})
+                </button>
+                {allDebtTypes.map((t) => {
+                  const cnt = debtEntries.filter((d) => ((d.type || '').trim() || 'Uncategorized') === t).length;
+                  return (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => setDebtTypeFilter(t)}
+                      className={cn(
+                        'px-2.5 py-1 rounded-full text-[11px] font-bold transition-all cursor-pointer border',
+                        debtTypeFilter === t
+                          ? 'bg-primary text-primary-foreground border-primary'
+                          : 'bg-muted/40 text-muted-foreground border-border hover:text-foreground'
+                      )}
+                    >
+                      {t} ({cnt})
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Grouped Sections by Type */}
+          {groupedDebtsByType.length === 0 ? (
+            <div className="bg-card border border-border rounded-3xl p-10 text-center space-y-3">
+              <div className="h-12 w-12 rounded-2xl bg-muted/60 text-muted-foreground flex items-center justify-center mx-auto">
+                <Scale className="h-6 w-6" />
+              </div>
+              <div className="font-bold text-sm text-foreground">No Debt or Credit Records Found</div>
+              <div className="flex items-center justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={handleSyncDebtFromSheet}
+                  className="px-3.5 py-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-bold text-xs flex items-center gap-1.5 cursor-pointer hover:bg-emerald-500/20"
+                >
+                  <RefreshCw className={cn('h-3.5 w-3.5', isSyncingDebt === 'pull' && 'animate-spin')} />
+                  <span>Sync {debtTabName} Sheet</span>
+                </button>
+                {isFinancialController && (
+                  <button
+                    type="button"
+                    onClick={() => openAddDebtModal()}
+                    className="px-3.5 py-2 rounded-xl bg-primary text-primary-foreground font-bold text-xs flex items-center gap-1.5 cursor-pointer hover:bg-primary/90"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Add Record</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-5">
+              {groupedDebtsByType.map((group) => (
+                <div
+                  key={group.typeName}
+                  className="bg-card border border-border rounded-3xl overflow-hidden shadow-2xs"
+                >
+                  {/* Group Section Header */}
+                  <div className="px-5 py-3.5 bg-muted/40 border-b border-border flex flex-col md:flex-row md:items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 flex-wrap">
+                      <span className="p-2 rounded-xl bg-primary/10 text-primary">
+                        <Layers className="h-4 w-4" />
+                      </span>
+                      <h3 className="font-extrabold text-sm text-foreground">{group.typeName}</h3>
+                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-background border border-border font-mono font-bold text-muted-foreground">
+                        {group.items.length} {group.items.length === 1 ? 'record' : 'records'}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2 flex-wrap text-[11px]">
+                      {group.debtCnt > 0 && (
+                        <span className="px-2.5 py-1 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-700 dark:text-rose-300 font-bold">
+                          Debt: ₹{group.debtAmt.toLocaleString('en-IN')}
+                          {group.debtBal > 0 ? ` (Bal ₹${group.debtBal.toLocaleString('en-IN')})` : ' (Cleared)'}
+                        </span>
+                      )}
+                      {group.creditCnt > 0 && (
+                        <span className="px-2.5 py-1 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-bold">
+                          Credit: ₹{group.creditAmt.toLocaleString('en-IN')}
+                          {group.creditBal > 0 ? ` (Bal ₹${group.creditBal.toLocaleString('en-IN')})` : ' (Cleared)'}
+                        </span>
+                      )}
+                      <span className="px-2.5 py-1 rounded-xl bg-background border border-border text-foreground font-bold">
+                        Paid: ₹{group.totalPaid.toLocaleString('en-IN')} · Bal: ₹{group.totalBal.toLocaleString('en-IN')}
+                      </span>
+
+                      {isFinancialController && (
+                        <button
+                          type="button"
+                          onClick={() => openAddDebtModal(group.typeName)}
+                          className="flex items-center gap-1 px-2.5 py-1 rounded-xl bg-primary text-primary-foreground font-bold hover:bg-primary/90 cursor-pointer transition-all"
+                          title={`Add new record under ${group.typeName}`}
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          <span>Add</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Group Records Table */}
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs text-left border-collapse">
+                      <thead>
+                        <tr className="bg-muted/20 border-b border-border/70 text-[11px] uppercase tracking-wider text-muted-foreground font-bold">
+                          <th className="py-2.5 px-4 w-16">N.o</th>
+                          <th className="py-2.5 px-4">Name</th>
+                          <th className="py-2.5 px-4 text-right">Amount</th>
+                          <th className="py-2.5 px-4 text-right">Paid</th>
+                          <th className="py-2.5 px-4 text-right">Balance</th>
+                          <th className="py-2.5 px-4 text-center">Status</th>
+                          {isFinancialController && <th className="py-2.5 px-4 text-right">Actions</th>}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border/60">
+                        {group.items.map((item, idx) => {
+                          const amt = Math.max(0, Number(item.amount) || 0);
+                          const pd = Math.max(0, Number(item.paid) || 0);
+                          const bal = Math.max(0, item.balance !== undefined ? Number(item.balance) : amt - pd);
+                          const isCredit = item.status === 'Credit';
+                          const isCleared = bal <= 0;
+
+                          return (
+                            <tr
+                              key={item.id}
+                              className="hover:bg-muted/25 transition-colors"
+                            >
+                              <td className="py-3 px-4 font-mono text-muted-foreground font-semibold">
+                                {item.serial_no ?? idx + 1}
+                              </td>
+                              <td className="py-3 px-4 font-bold text-foreground">
+                                {item.name}
+                              </td>
+                              <td className="py-3 px-4 text-right font-mono font-bold text-foreground">
+                                ₹{amt.toLocaleString('en-IN')}
+                              </td>
+                              <td className="py-3 px-4 text-right font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                                {pd > 0 ? `₹${pd.toLocaleString('en-IN')}` : '—'}
+                              </td>
+                              <td className="py-3 px-4 text-right font-mono font-extrabold">
+                                <span
+                                  className={cn(
+                                    isCleared
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : 'text-rose-600 dark:text-rose-400'
+                                  )}
+                                >
+                                  ₹{bal.toLocaleString('en-IN')}
+                                </span>
+                              </td>
+                              <td className="py-3 px-4 text-center">
+                                <span
+                                  className={cn(
+                                    'inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wide border',
+                                    isCredit
+                                      ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25'
+                                      : 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/25'
+                                  )}
+                                >
+                                  {isCredit ? 'Credit' : 'Debt'}
+                                </span>
+                              </td>
+                              {isFinancialController && (
+                                <td className="py-3 px-4 text-right">
+                                  <div className="inline-flex items-center justify-end gap-1.5">
+                                    {!isCleared && (
+                                      <button
+                                        type="button"
+                                        onClick={() => updateDebtEntry(item.id, { paid: amt, balance: 0 })}
+                                        className="px-2 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-bold text-[10px] flex items-center gap-1 cursor-pointer transition-colors"
+                                        title="Mark as fully paid / cleared"
+                                      >
+                                        <CheckCircle2 className="h-3 w-3" />
+                                        <span>Clear</span>
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => openEditDebtModal(item)}
+                                      className="p-1.5 rounded-lg hover:bg-muted text-muted-foreground hover:text-foreground cursor-pointer transition-colors"
+                                      title="Edit record"
+                                    >
+                                      <Edit2 className="h-3.5 w-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setDeleteTarget({
+                                          isOpen: true,
+                                          title: `Delete ${item.status} Record`,
+                                          itemTitle: `${item.name} (${group.typeName})`,
+                                          itemDetails: `${item.status} · Amount: ₹${amt} · Paid: ₹${pd} · Balance: ₹${bal}`,
+                                          onConfirm: async () => {
+                                            await deleteDebtEntry(item.id);
+                                          },
+                                        })
+                                      }
+                                      className="p-1.5 rounded-lg hover:bg-rose-500/10 text-muted-foreground hover:text-rose-600 cursor-pointer transition-colors"
+                                      title="Delete record"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                </td>
+                              )}
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ===================================================================== */}
       {/* MODAL: OFFICIAL RECEIPT VOUCHER DIALOG                                */}
       {/* ===================================================================== */}
       {receiptViewingStudent && (
@@ -2491,6 +3338,203 @@ export default function FinancialWorkspacePage() {
           </div>
         </div>
       )}
+
+      {/* ===================================================================== */}
+      {/* MODAL: ADD / EDIT DEBT & CREDIT RECORD                                */}
+      {/* ===================================================================== */}
+      {isAddDebtOpen && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+          <div className="bg-card border border-border rounded-3xl max-w-md w-full p-6 animate-in fade-in zoom-in-95 space-y-5">
+            <div className="flex items-center justify-between pb-3 border-b border-border">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-xl bg-primary/10 text-primary">
+                  <Scale className="h-5 w-5" />
+                </div>
+                <h3 className="font-extrabold text-base text-foreground">
+                  {editingDebt ? 'Edit Debt / Credit Record' : 'Add Debt / Credit Record'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsAddDebtOpen(false)}
+                className="p-1 rounded-lg hover:bg-muted text-muted-foreground hover:text-foreground cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const finalName = debtFormName.trim();
+                if (!finalName) return;
+
+                const resolvedType =
+                  debtFormType === '__custom__'
+                    ? debtFormCustomType.trim() || 'Uncategorized'
+                    : debtFormType.trim() || 'Uncategorized';
+
+                const amount = Math.max(0, parseFloat(debtFormAmount) || 0);
+                const paid = Math.max(0, parseFloat(debtFormPaid) || 0);
+                const balance = Math.max(0, amount - paid);
+
+                if (editingDebt) {
+                  await updateDebtEntry(editingDebt.id, {
+                    name: finalName,
+                    type: resolvedType,
+                    amount,
+                    paid,
+                    balance,
+                    status: debtFormStatus,
+                  });
+                } else {
+                  await addDebtEntry({
+                    name: finalName,
+                    type: resolvedType,
+                    amount,
+                    paid,
+                    status: debtFormStatus,
+                  });
+                }
+
+                setIsAddDebtOpen(false);
+              }}
+              className="space-y-4 text-xs"
+            >
+              {/* Status Toggle: Debt vs Credit */}
+              <div className="space-y-1.5">
+                <label className="font-bold text-foreground block">Status (Debt / Credit) *</label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDebtFormStatus('Debt')}
+                    className={cn(
+                      'py-2.5 px-3 rounded-xl font-bold border transition-all cursor-pointer text-center',
+                      debtFormStatus === 'Debt'
+                        ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
+                        : 'bg-background text-muted-foreground border-border hover:text-foreground'
+                    )}
+                  >
+                    Debt
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDebtFormStatus('Credit')}
+                    className={cn(
+                      'py-2.5 px-3 rounded-xl font-bold border transition-all cursor-pointer text-center',
+                      debtFormStatus === 'Credit'
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                        : 'bg-background text-muted-foreground border-border hover:text-foreground'
+                    )}
+                  >
+                    Credit
+                  </button>
+                </div>
+              </div>
+
+              {/* Name */}
+              <div className="space-y-1">
+                <label className="font-bold text-foreground block">Name *</label>
+                <input
+                  type="text"
+                  required
+                  value={debtFormName}
+                  onChange={(e) => setDebtFormName(e.target.value)}
+                  placeholder="Enter person or party name..."
+                  className="w-full bg-background border border-border rounded-xl px-3 py-2 text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                />
+              </div>
+
+              {/* Type Group */}
+              <div className="space-y-1.5">
+                <label className="font-bold text-foreground block">Type Group</label>
+                <select
+                  value={debtFormType}
+                  onChange={(e) => setDebtFormType(e.target.value)}
+                  className="w-full bg-background border border-border rounded-xl px-3 py-2 text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                >
+                  {Array.from(new Set(['Book Due', 'Other Due', ...allDebtTypes.filter((t) => t !== 'Uncategorized')])).map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                  <option value="Uncategorized">Uncategorized</option>
+                  <option value="__custom__">+ Create New Type Group...</option>
+                </select>
+                {debtFormType === '__custom__' && (
+                  <input
+                    type="text"
+                    required
+                    value={debtFormCustomType}
+                    onChange={(e) => setDebtFormCustomType(e.target.value)}
+                    placeholder="e.g. Print Due, Travel Advance, Event Credit..."
+                    className="w-full bg-background border border-primary/50 rounded-xl px-3 py-2 text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                  />
+                )}
+              </div>
+
+              {/* Amount & Paid */}
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="font-bold text-foreground block">Amount (₹) *</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    required
+                    value={debtFormAmount}
+                    onChange={(e) => setDebtFormAmount(e.target.value)}
+                    className="w-full bg-background border border-border rounded-xl px-3 py-2 text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="font-bold text-foreground block">Paid (₹)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={debtFormPaid}
+                    onChange={(e) => setDebtFormPaid(e.target.value)}
+                    className="w-full bg-background border border-border rounded-xl px-3 py-2 text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+                  />
+                </div>
+              </div>
+
+              {/* Live Balance Preview */}
+              {(() => {
+                const amt = Math.max(0, parseFloat(debtFormAmount) || 0);
+                const pd = Math.max(0, parseFloat(debtFormPaid) || 0);
+                const bal = Math.max(0, amt - pd);
+                return (
+                  <div className="p-3 rounded-2xl bg-muted/40 border border-border flex items-center justify-between">
+                    <span className="font-bold text-muted-foreground">Calculated Balance</span>
+                    <span className={cn('font-mono text-sm font-black', bal > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400')}>
+                      ₹{bal.toLocaleString('en-IN')} {bal <= 0 ? '(Cleared)' : ''}
+                    </span>
+                  </div>
+                );
+              })()}
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-border">
+                <button
+                  type="button"
+                  onClick={() => setIsAddDebtOpen(false)}
+                  className="px-4 py-2 rounded-xl border border-border text-foreground hover:bg-muted font-semibold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 rounded-xl bg-primary text-primary-foreground font-bold hover:bg-primary/90 cursor-pointer shadow-xs"
+                >
+                  {editingDebt ? 'Save Changes' : 'Add & Sync to Sheet'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Google Sheet Linking & Apps Script Code Modal */}
       {isScriptModalOpen && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
@@ -2532,7 +3576,7 @@ export default function FinancialWorkspacePage() {
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
                 <div className="space-y-1">
                   <label className="font-semibold text-foreground block">Ledger Book Tab</label>
                   <input
@@ -2563,6 +3607,16 @@ export default function FinancialWorkspacePage() {
                     className="w-full bg-background border border-border rounded-xl px-3 py-1.5 text-foreground font-mono text-[11px]"
                   />
                 </div>
+                <div className="space-y-1">
+                  <label className="font-semibold text-foreground block">Debt &amp; Credit Tab</label>
+                  <input
+                    type="text"
+                    value={cfgDebtTab}
+                    onChange={(e) => setCfgDebtTab(e.target.value)}
+                    placeholder="Debt"
+                    className="w-full bg-background border border-border rounded-xl px-3 py-1.5 text-foreground font-mono text-[11px]"
+                  />
+                </div>
               </div>
 
               {cfgSavedMsg && (
@@ -2585,8 +3639,9 @@ export default function FinancialWorkspacePage() {
                       ledger_sheet_name: cfgLedgerTab.trim() || 'Income & Expense',
                       ss1_sheet_name: cfgSs1Tab.trim() || 'SS1 (250)',
                       ss2_sheet_name: cfgSs2Tab.trim() || 'SS2 (250)',
+                      debt_sheet_name: cfgDebtTab.trim() || 'Debt',
                     });
-                    setCfgSavedMsg('Sheet configuration saved! Click "Sync Sheet" or "Sync SS1 & SS2" to pull live data.');
+                    setCfgSavedMsg('Sheet configuration saved! Click Sync in any tab to pull live data.');
                   }}
                   className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs cursor-pointer shadow-xs"
                 >
@@ -2612,7 +3667,7 @@ export default function FinancialWorkspacePage() {
 
             <div className="flex items-center justify-between pt-3 border-t border-border">
               <span className="text-[11px] text-muted-foreground">
-                Tabs: <strong className="text-foreground">Income &amp; Expense</strong>, <strong className="text-foreground">SS1 (250)</strong>, <strong className="text-foreground">SS2 (250)</strong>
+                Tabs: <strong className="text-foreground">Income &amp; Expense</strong>, <strong className="text-foreground">SS1 (250)</strong>, <strong className="text-foreground">SS2 (250)</strong>, <strong className="text-foreground">Debt</strong>
               </span>
               <div className="flex items-center gap-2">
                 <button

@@ -258,6 +258,19 @@ export interface MoneyHolding {
   updated_at: string;
 }
 
+export interface DebtEntry {
+  id: string;
+  serial_no?: number | null;
+  name: string;
+  type: string;
+  amount: number;
+  paid: number;
+  balance: number;
+  status: 'Debt' | 'Credit';
+  created_at: string;
+  updated_at: string;
+}
+
 export interface FinanceSheetConfig {
   google_sheet_url?: string;
   google_sheet_csv_url?: string;
@@ -265,6 +278,7 @@ export interface FinanceSheetConfig {
   ledger_sheet_name?: string;
   ss1_sheet_name?: string;
   ss2_sheet_name?: string;
+  debt_sheet_name?: string;
   auto_sync: boolean;
   last_synced_at?: string | null;
 }

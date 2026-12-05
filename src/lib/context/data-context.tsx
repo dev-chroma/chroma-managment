@@ -15,6 +15,7 @@ import {
   LedgerEntry,
   StudentDonation,
   MoneyHolding,
+  DebtEntry,
   FinanceSheetConfig,
   WorkspaceTodo,
   Programme,
@@ -39,6 +40,7 @@ import {
   INITIAL_LEDGER_ENTRIES,
   INITIAL_MONEY_HOLDINGS,
   INITIAL_STUDENT_DONATIONS,
+  INITIAL_DEBT_ENTRIES,
   INITIAL_FINANCE_SHEET_CONFIG,
   INITIAL_TODOS,
   INITIAL_PROGRAMMES,
@@ -144,6 +146,12 @@ interface DataContextType {
   toggleTodoStatus: (id: string) => Promise<boolean>;
   syncStudentDonationsFromSheet: (sheetName: 'SS1' | 'SS2' | 'ALL') => Promise<{ success: boolean; count: number; error?: string }>;
   pushToGoogleSheet: (webhookUrl?: string) => Promise<{ success: boolean; error?: string }>;
+  debtEntries: DebtEntry[];
+  addDebtEntry: (entry: Omit<DebtEntry, 'id' | 'balance' | 'created_at' | 'updated_at'>) => Promise<DebtEntry>;
+  updateDebtEntry: (id: string, updates: Partial<DebtEntry>) => Promise<boolean>;
+  deleteDebtEntry: (id: string) => Promise<boolean>;
+  syncDebtsFromSheet: () => Promise<{ success: boolean; count: number; error?: string }>;
+  pushDebtsToSheet: () => Promise<{ success: boolean; error?: string }>;
   toggleTaskTodo: (taskId: string, todoId: string) => Promise<boolean>;
   addTaskTodo: (taskId: string, text: string) => Promise<boolean>;
   // Programme Management
@@ -339,6 +347,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
               ledger_sheet_name: parsed.ledger_sheet_name || 'Income & Expense',
               ss1_sheet_name: parsed.ss1_sheet_name || 'SS1 (250)',
               ss2_sheet_name: parsed.ss2_sheet_name || 'SS2 (250)',
+              debt_sheet_name: parsed.debt_sheet_name || 'Debt',
             };
             localStorage.setItem('chromadiaries_sheet_config', JSON.stringify(migratedConfig));
             return migratedConfig;
@@ -347,6 +356,20 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       }
     }
     return INITIAL_FINANCE_SHEET_CONFIG;
+  });
+
+  // Debt & Credit State (retrieved from and saved to Google Sheet "Debt" tab)
+  const [debtEntries, setDebtEntries] = useState<DebtEntry[]>(() => {
+    if (typeof window !== 'undefined') {
+      const stored = localStorage.getItem('chromadiaries_debt_entries');
+      if (stored) {
+        try {
+          const parsed = JSON.parse(stored);
+          if (Array.isArray(parsed)) return parsed;
+        } catch {}
+      }
+    }
+    return INITIAL_DEBT_ENTRIES;
   });
 
   // Programme Management States
@@ -2387,6 +2410,180 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     };
   };
 
+  // Debt & Credit Methods (2-Way Google Sheet "Debt" tab sync)
+  const syncDebtsFromSheet = async (): Promise<{ success: boolean; count: number; error?: string }> => {
+    try {
+      const tabName = sheetConfig.debt_sheet_name || 'Debt';
+      const params = new URLSearchParams({
+        sheet: 'Debt',
+        tabName,
+        sheetUrl: sheetConfig.google_sheet_url || '',
+        webhookUrl: sheetConfig.apps_script_url || '',
+      });
+      const res = await fetch(`/api/finance/sync-sheet?${params.toString()}`, {
+        method: 'GET',
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        return { success: false, count: 0, error: data.error || `Failed to pull ${tabName} from Google Sheet.` };
+      }
+      if (Array.isArray(data.debts)) {
+        setDebtEntries(data.debts);
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('chromadiaries_debt_entries', JSON.stringify(data.debts));
+        }
+        updateSheetConfig({ last_synced_at: new Date().toISOString() });
+        return { success: true, count: data.debts.length };
+      }
+      return { success: false, count: 0, error: `No rows returned from ${tabName}.` };
+    } catch (err: any) {
+      return { success: false, count: 0, error: err.message || 'Error syncing Debt tab.' };
+    }
+  };
+
+  const pushDebtsToSheet = async (overrideList?: DebtEntry[]): Promise<{ success: boolean; error?: string }> => {
+    const targetWebhook = sheetConfig.apps_script_url;
+    if (!targetWebhook) {
+      return { success: false, error: 'No Google Apps Script Webhook URL configured.' };
+    }
+    try {
+      const listToPush = overrideList || debtEntries;
+      const res = await fetch('/api/finance/sync-sheet', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'sync_debts',
+          sheet: sheetConfig.debt_sheet_name || 'Debt',
+          debtSheetName: sheetConfig.debt_sheet_name || 'Debt',
+          webhookUrl: targetWebhook,
+          debts: listToPush,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        return { success: false, error: data.error || 'Failed to push debts to Google Sheet.' };
+      }
+      updateSheetConfig({ last_synced_at: new Date().toISOString() });
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err.message || 'Error pushing debts to sheet.' };
+    }
+  };
+
+  const addDebtEntry = async (
+    entry: Omit<DebtEntry, 'id' | 'balance' | 'created_at' | 'updated_at'>
+  ): Promise<DebtEntry> => {
+    const amount = Math.max(0, Number(entry.amount) || 0);
+    const paid = Math.max(0, Number(entry.paid) || 0);
+    const balance = Math.max(0, amount - paid);
+    const nextSerial =
+      entry.serial_no ||
+      (debtEntries.length > 0 ? Math.max(...debtEntries.map((d) => Number(d.serial_no) || 0)) + 1 : 1);
+
+    const newDebt: DebtEntry = {
+      ...entry,
+      id: generateUUID(),
+      serial_no: nextSerial,
+      name: entry.name.trim(),
+      type: entry.type?.trim() || 'Uncategorized',
+      amount,
+      paid,
+      balance,
+      status: entry.status === 'Credit' ? 'Credit' : 'Debt',
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+
+    const nextList = [...debtEntries, newDebt];
+    setDebtEntries(nextList);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('chromadiaries_debt_entries', JSON.stringify(nextList));
+    }
+
+    if (sheetConfig.apps_script_url) {
+      fetch('/api/finance/sync-sheet', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'push_debt',
+          sheet: sheetConfig.debt_sheet_name || 'Debt',
+          debtSheetName: sheetConfig.debt_sheet_name || 'Debt',
+          webhookUrl: sheetConfig.apps_script_url,
+          debt: newDebt,
+        }),
+      }).catch((e) => console.error('Failed to push new debt to sheet:', e));
+    }
+
+    return newDebt;
+  };
+
+  const updateDebtEntry = async (id: string, updates: Partial<DebtEntry>): Promise<boolean> => {
+    const existing = debtEntries.find((d) => d.id === id);
+    if (!existing) return false;
+
+    const amount = Math.max(0, Number(updates.amount !== undefined ? updates.amount : existing.amount) || 0);
+    const paid = Math.max(0, Number(updates.paid !== undefined ? updates.paid : existing.paid) || 0);
+    const balance = Math.max(0, amount - paid);
+    const updatedItem: DebtEntry = {
+      ...existing,
+      ...updates,
+      name: (updates.name !== undefined ? updates.name : existing.name).trim(),
+      type: (updates.type !== undefined ? updates.type : existing.type)?.trim() || 'Uncategorized',
+      amount,
+      paid,
+      balance,
+      status: (updates.status || existing.status) === 'Credit' ? 'Credit' : 'Debt',
+      updated_at: new Date().toISOString(),
+    };
+
+    const nextList = debtEntries.map((d) => (d.id === id ? updatedItem : d));
+    setDebtEntries(nextList);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('chromadiaries_debt_entries', JSON.stringify(nextList));
+    }
+
+    if (sheetConfig.apps_script_url) {
+      fetch('/api/finance/sync-sheet', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'push_debt',
+          sheet: sheetConfig.debt_sheet_name || 'Debt',
+          debtSheetName: sheetConfig.debt_sheet_name || 'Debt',
+          webhookUrl: sheetConfig.apps_script_url,
+          debt: updatedItem,
+        }),
+      }).catch((e) => console.error('Failed to update debt in sheet:', e));
+    }
+
+    return true;
+  };
+
+  const deleteDebtEntry = async (id: string): Promise<boolean> => {
+    const target = debtEntries.find((d) => d.id === id);
+    const nextList = debtEntries.filter((d) => d.id !== id);
+    setDebtEntries(nextList);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('chromadiaries_debt_entries', JSON.stringify(nextList));
+    }
+
+    if (target && sheetConfig.apps_script_url) {
+      fetch('/api/finance/sync-sheet', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'delete_debt',
+          sheet: sheetConfig.debt_sheet_name || 'Debt',
+          debtSheetName: sheetConfig.debt_sheet_name || 'Debt',
+          webhookUrl: sheetConfig.apps_script_url,
+          debt: target,
+        }),
+      }).catch((e) => console.error('Failed to delete debt in sheet:', e));
+    }
+
+    return true;
+  };
+
   // Workspace To-Do Methods
   const addTodo = async (todoData: Omit<WorkspaceTodo, 'id' | 'created_at' | 'updated_at'>): Promise<WorkspaceTodo> => {
     const newTodo: WorkspaceTodo = {
@@ -3200,6 +3397,12 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         syncFromGoogleSheet,
         pushToGoogleSheet,
         syncStudentDonationsFromSheet,
+        debtEntries,
+        addDebtEntry,
+        updateDebtEntry,
+        deleteDebtEntry,
+        syncDebtsFromSheet,
+        pushDebtsToSheet,
         todos,
         addTodo,
         updateTodo,

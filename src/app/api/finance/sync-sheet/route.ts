@@ -13,6 +13,7 @@ const DEFAULT_SHEET_URL = 'https://docs.google.com/spreadsheets/d/1564XeP3YF0o7K
 const DEFAULT_LEDGER_TAB = 'Income & Expense';
 const DEFAULT_SS1_TAB = 'SS1 (250)';
 const DEFAULT_SS2_TAB = 'SS2 (250)';
+const DEFAULT_DEBT_TAB = 'Debt';
 
 function makeDeterministicUuid(seed: string): string {
   const hash = crypto.createHash('md5').update(seed).digest('hex');
@@ -227,6 +228,70 @@ function parseStudents2DArray(rawData: any[][], sheetKey: 'SS1' | 'SS2') {
   return parsed;
 }
 
+function parseDebt2DArray(rawData: any[][]) {
+  if (!Array.isArray(rawData) || rawData.length === 0) return [];
+
+  let headerIdx = -1;
+  for (let i = 0; i < Math.min(rawData.length, 6); i++) {
+    const norm = (rawData[i] || []).map(normalizeHeader);
+    if (norm.includes('name') && (norm.includes('amount') || norm.includes('status') || norm.includes('type'))) {
+      headerIdx = i;
+      break;
+    }
+  }
+  if (headerIdx === -1) headerIdx = 0;
+
+  const headerRow = (rawData[headerIdx] || []).map(normalizeHeader);
+  const dataRows = rawData.slice(headerIdx + 1);
+  const parsed: any[] = [];
+
+  dataRows.forEach((rowArr: any[], idx: number) => {
+    const rowMap: Record<string, any> = {};
+    headerRow.forEach((key, colIdx) => {
+      if (key) rowMap[key] = rowArr[colIdx] !== undefined ? rowArr[colIdx] : '';
+    });
+
+    const name = String(rowMap['name'] || rowMap['person'] || '').trim();
+    const noStrLower = String(rowMap['no'] ?? rowMap['sno'] ?? '').trim().toLowerCase();
+    const nameLower = name.toLowerCase();
+
+    if (!name) return;
+    if (noStrLower.includes('total') || nameLower === 'total' || nameLower === 'grand total' || nameLower === 'summary') return;
+
+    const noRaw = rowMap['no'] ?? rowMap['sno'] ?? rowMap['serial'] ?? idx + 1;
+    const serial_no = parseInt(String(noRaw), 10) || parsed.length + 1;
+
+    const rawType = String(rowMap['type'] || rowMap['category'] || '').trim();
+    const type = rawType || 'Uncategorized';
+
+    const amountParsed = parseNumericCell(rowMap['amount']);
+    const amount = amountParsed !== null && amountParsed >= 0 ? amountParsed : 0;
+
+    const paidParsed = parseNumericCell(rowMap['paid']);
+    const paid = paidParsed !== null && paidParsed >= 0 ? paidParsed : 0;
+
+    const balance = Math.max(0, amount - paid);
+
+    const statusRaw = String(rowMap['status'] || '').trim().toLowerCase();
+    const status: 'Debt' | 'Credit' = statusRaw.includes('credit') ? 'Credit' : 'Debt';
+
+    parsed.push({
+      id: makeDeterministicUuid(`debt-${serial_no}-${nameLower}-${type.toLowerCase()}-${status}`),
+      serial_no,
+      name,
+      type,
+      amount,
+      paid,
+      balance,
+      status,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    });
+  });
+
+  return parsed;
+}
+
 async function fetchGvizCsvAs2DArray(spreadsheetId: string, tabCandidates: string[]): Promise<{ rows: any[][]; matchedTab: string } | null> {
   for (const tabName of tabCandidates) {
     if (!tabName) continue;
@@ -269,6 +334,7 @@ export async function POST(req: NextRequest) {
       ledgerSheetName = DEFAULT_LEDGER_TAB,
       ss1SheetName = DEFAULT_SS1_TAB,
       ss2SheetName = DEFAULT_SS2_TAB,
+      debtSheetName = DEFAULT_DEBT_TAB,
       rows = [],
     } = body;
 
@@ -341,6 +407,97 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ success: true, message: `Student pushed to Google Sheet tab ${targetTabName}.`, details: resText });
       } catch (err: any) {
         return NextResponse.json({ success: false, error: 'Failed to push student: ' + err.message }, { status: 500 });
+      }
+    }
+
+    if (action === 'push_debt') {
+      if (!targetWebhook) {
+        return NextResponse.json({ success: false, error: 'No Google Apps Script Webhook URL configured.' }, { status: 400 });
+      }
+      try {
+        const debt = body.debt || {};
+        const amount = Math.max(0, Number(debt.amount) || 0);
+        const paid = Math.max(0, Number(debt.paid) || 0);
+        const balance = Math.max(0, amount - paid);
+        const targetTab = body.sheet || debtSheetName || DEFAULT_DEBT_TAB;
+
+        const res = await fetch(targetWebhook, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'push_debt',
+            sheet: targetTab,
+            debt: {
+              ...debt,
+              type: debt.type === 'Uncategorized' ? '' : (debt.type || ''),
+              amount,
+              paid,
+              balance,
+              status: debt.status === 'Credit' ? 'Credit' : 'Debt',
+            },
+          }),
+          redirect: 'follow',
+        });
+        const resText = await res.text();
+        return NextResponse.json({ success: true, message: `Saved to Google Sheet tab ${targetTab}.`, details: resText });
+      } catch (err: any) {
+        return NextResponse.json({ success: false, error: 'Failed to save debt to sheet: ' + err.message }, { status: 500 });
+      }
+    }
+
+    if (action === 'delete_debt') {
+      if (!targetWebhook) {
+        return NextResponse.json({ success: false, error: 'No Google Apps Script Webhook URL configured.' }, { status: 400 });
+      }
+      try {
+        const targetTab = body.sheet || debtSheetName || DEFAULT_DEBT_TAB;
+        const res = await fetch(targetWebhook, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'delete_debt',
+            sheet: targetTab,
+            debt: body.debt || {},
+          }),
+          redirect: 'follow',
+        });
+        const resText = await res.text();
+        return NextResponse.json({ success: true, message: `Removed from Google Sheet tab ${targetTab}.`, details: resText });
+      } catch (err: any) {
+        return NextResponse.json({ success: false, error: 'Failed to delete debt from sheet: ' + err.message }, { status: 500 });
+      }
+    }
+
+    if (action === 'sync_debts') {
+      if (!targetWebhook) {
+        return NextResponse.json({ success: false, error: 'No Google Apps Script Webhook URL configured.' }, { status: 400 });
+      }
+      try {
+        const targetTab = body.sheet || debtSheetName || DEFAULT_DEBT_TAB;
+        const debts = Array.isArray(body.debts)
+          ? body.debts.map((d: any) => ({
+              ...d,
+              type: d.type === 'Uncategorized' ? '' : (d.type || ''),
+              amount: Math.max(0, Number(d.amount) || 0),
+              paid: Math.max(0, Number(d.paid) || 0),
+              balance: Math.max(0, (Number(d.amount) || 0) - (Number(d.paid) || 0)),
+              status: d.status === 'Credit' ? 'Credit' : 'Debt',
+            }))
+          : [];
+        const res = await fetch(targetWebhook, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'sync_debts',
+            sheet: targetTab,
+            debts,
+          }),
+          redirect: 'follow',
+        });
+        const resText = await res.text();
+        return NextResponse.json({ success: true, message: `Pushed ${debts.length} debt/credit rows to Google Sheet tab ${targetTab}.`, details: resText });
+      } catch (err: any) {
+        return NextResponse.json({ success: false, error: 'Failed to push debts to sheet: ' + err.message }, { status: 500 });
       }
     }
 
@@ -444,6 +601,68 @@ export async function GET(req: NextRequest) {
     const sheetUrl = searchParams.get('sheetUrl') || DEFAULT_SHEET_URL;
     const webhookParam = searchParams.get('webhookUrl');
     const targetWebhook = webhookParam !== null ? webhookParam.trim() : DEFAULT_WEBHOOK_URL;
+
+    if (sheetParam.toLowerCase() === 'debt') {
+      const tabCandidates = Array.from(new Set([customTabName, DEFAULT_DEBT_TAB, 'Debts', 'Debt & Credit'].filter(Boolean)));
+
+      if (targetWebhook) {
+        for (const tabName of tabCandidates) {
+          try {
+            const webhookRes = await fetch(`${targetWebhook}?sheet=${encodeURIComponent(tabName)}`, {
+              method: 'GET',
+              headers: { Accept: 'application/json,text/plain,*/*' },
+              redirect: 'follow',
+            });
+            if (webhookRes.ok) {
+              const text = await webhookRes.text();
+              if (text.trim().startsWith('[')) {
+                const rawData = JSON.parse(text);
+                const parsedDebts = parseDebt2DArray(rawData);
+                if (parsedDebts.length > 0 || (Array.isArray(rawData) && rawData.length >= 1)) {
+                  return NextResponse.json({
+                    success: true,
+                    sheet: 'Debt',
+                    matchedTab: tabName,
+                    count: parsedDebts.length,
+                    debts: parsedDebts,
+                    syncedAt: new Date().toISOString(),
+                    source: 'webhook_live',
+                  });
+                }
+              }
+            }
+          } catch (err) {
+            console.warn(`Webhook pull for ${tabName} failed:`, err);
+          }
+        }
+      }
+
+      const spreadsheetId = extractSpreadsheetId(sheetUrl);
+      if (spreadsheetId) {
+        const gvizResult = await fetchGvizCsvAs2DArray(spreadsheetId, tabCandidates);
+        if (gvizResult) {
+          const parsedDebts = parseDebt2DArray(gvizResult.rows);
+          return NextResponse.json({
+            success: true,
+            sheet: 'Debt',
+            matchedTab: gvizResult.matchedTab,
+            count: parsedDebts.length,
+            debts: parsedDebts,
+            syncedAt: new Date().toISOString(),
+            source: 'google_sheet_gviz',
+          });
+        }
+      }
+
+      return NextResponse.json(
+        {
+          success: false,
+          sheet: 'Debt',
+          error: `Could not read "${customTabName || DEFAULT_DEBT_TAB}" tab from Google Sheet.`,
+        },
+        { status: 400 }
+      );
+    }
 
     if (sheetParam === 'SS1' || sheetParam === 'SS2') {
       const sheetKey: 'SS1' | 'SS2' = sheetParam;

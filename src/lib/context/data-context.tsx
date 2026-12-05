@@ -476,8 +476,12 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         }
 
         const { data: taskData, error: taskError } = await supabase.from('tasks').select('*');
-        if (!taskError && taskData && taskData.length > 0) {
-          setTasks((taskData as Task[]).sort(sortTasksDescending));
+        if (!taskError && taskData) {
+          const sortedTasks = (taskData as Task[]).sort(sortTasksDescending);
+          setTasks(sortedTasks);
+          if (typeof window !== 'undefined') {
+            localStorage.setItem('chromadiaries_tasks', JSON.stringify(sortedTasks));
+          }
         }
 
         const { data: annData, error: annError } = await supabase.from('announcements').select('*');
@@ -666,6 +670,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
 
     // Supabase Realtime subscription for instant updates across devices/tabs
     let roleReqChannel: any = null;
+    let tasksChannel: any = null;
     if (isSupabaseConfigured()) {
       const supabase = createClient();
       if (supabase) {
@@ -709,6 +714,49 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
             }
           )
           .subscribe();
+
+        tasksChannel = supabase
+          .channel('public:tasks')
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'tasks' },
+            (payload) => {
+              if (payload.eventType === 'INSERT') {
+                const incoming = payload.new as Task;
+                setTasks((prev) => {
+                  if (prev.some((t) => t.id === incoming.id)) return prev;
+                  const updated = [incoming, ...prev].sort(sortTasksDescending);
+                  if (typeof window !== 'undefined') {
+                    localStorage.setItem('chromadiaries_tasks', JSON.stringify(updated));
+                  }
+                  return updated;
+                });
+              } else if (payload.eventType === 'UPDATE') {
+                const incoming = payload.new as Task;
+                setTasks((prev) => {
+                  const updated = prev
+                    .map((t) => (t.id === incoming.id ? { ...t, ...incoming } : t))
+                    .sort(sortTasksDescending);
+                  if (typeof window !== 'undefined') {
+                    localStorage.setItem('chromadiaries_tasks', JSON.stringify(updated));
+                  }
+                  return updated;
+                });
+              } else if (payload.eventType === 'DELETE') {
+                const oldId = (payload.old as any)?.id;
+                if (oldId) {
+                  setTasks((prev) => {
+                    const updated = prev.filter((t) => t.id !== oldId);
+                    if (typeof window !== 'undefined') {
+                      localStorage.setItem('chromadiaries_tasks', JSON.stringify(updated));
+                    }
+                    return updated;
+                  });
+                }
+              }
+            }
+          )
+          .subscribe();
       }
     }
 
@@ -721,14 +769,25 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           }
         } catch {}
       }
+      if (e.key === 'chromadiaries_tasks' && e.newValue) {
+        try {
+          const parsed = JSON.parse(e.newValue);
+          if (Array.isArray(parsed)) {
+            setTasks(parsed);
+          }
+        } catch {}
+      }
     };
     window.addEventListener('storage', handleStorage);
 
     return () => {
       window.removeEventListener('storage', handleStorage);
-      if (roleReqChannel && isSupabaseConfigured()) {
+      if (isSupabaseConfigured()) {
         const supabase = createClient();
-        if (supabase) supabase.removeChannel(roleReqChannel);
+        if (supabase) {
+          if (roleReqChannel) supabase.removeChannel(roleReqChannel);
+          if (tasksChannel) supabase.removeChannel(tasksChannel);
+        }
       }
     };
   }, []);
@@ -759,73 +818,206 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     const dept = departments.find((d) => d.id === data.department_id);
     const prefix = getDeptPrefix(dept?.slug);
 
-    // Auto generate ID reusing lowest unused sequence number (e.g. if CD-W-001 deleted, reuse CD-W-001 next time)
-    const existingSeqs = new Set<number>(
-      tasks
-        .filter((t) => t.department_id === data.department_id && !t.is_archived && t.auto_id)
-        .map((t) => {
-          const match = t.auto_id?.match(/-(\d+)$/);
-          return match ? parseInt(match[1], 10) : 0;
-        })
-        .filter((n) => n > 0)
-    );
+    // Compute lowest unused sequence number across ALL tasks in this department (including archived)
+    const computeNextAutoId = (sourceTasks: Array<{ auto_id?: string | null; department_id?: string }>) => {
+      const existingSeqs = new Set<number>(
+        sourceTasks
+          .filter((t) => (!t.department_id || t.department_id === data.department_id) && t.auto_id)
+          .map((t) => {
+            const match = t.auto_id?.match(/-(\d+)$/);
+            return match ? parseInt(match[1], 10) : 0;
+          })
+          .filter((n) => n > 0)
+      );
+      let nextSeq = 1;
+      while (existingSeqs.has(nextSeq)) {
+        nextSeq++;
+      }
+      return `${prefix}-${String(nextSeq).padStart(3, '0')}`;
+    };
 
-    let nextSeq = 1;
-    while (existingSeqs.has(nextSeq)) {
-      nextSeq++;
-    }
-    const auto_id = `${prefix}-${String(nextSeq).padStart(3, '0')}`;
+    let auto_id = computeNextAutoId(tasks);
 
-    // Get default initial status if not supplied
+    // Get default initial status if not supplied (must be valid UUID for Supabase)
     const deptStatuses = getStatusesForDepartment(data.department_id);
-    const initialStatus = deptStatuses[0]?.id || '';
+    let resolvedStatusId = toValidUUIDOrNull(data.status_id) || toValidUUIDOrNull(deptStatuses[0]?.id) || '';
 
-    const newTask: Task = {
+    const nowIso = new Date().toISOString();
+    let newTask: Task = {
       id: generateUUID(),
       auto_id,
       department_id: data.department_id,
-      title: data.title,
+      title: data.title.trim(),
       description: data.description || '',
-      status_id: data.status_id || initialStatus,
+      status_id: resolvedStatusId,
       category: data.category || 'General',
-      assigned_to: data.assigned_to || null,
+      assigned_to: toValidUUIDOrNull(data.assigned_to),
       deadline: data.deadline || null,
       author_name: data.author_name || '',
       profile_link: data.profile_link || '',
       custom_fields: data.custom_fields || {},
       is_archived: false,
-      created_by: user?.id || null,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
+      created_by: toValidUUIDOrNull(user?.id),
+      created_at: nowIso,
+      updated_at: nowIso,
     };
 
-    setTasks((prev) => [newTask, ...prev].sort(sortTasksDescending));
-
-    // Create activity log
-    const log: TaskActivityLog = {
-      id: generateUUID(),
-      task_id: newTask.id,
-      action: 'created',
-      new_status_id: newTask.status_id,
-      changed_by: user?.id || null,
-      remarks: 'Task created',
-      created_at: new Date().toISOString(),
-    };
-    setActivityLogs((prev) => [log, ...prev]);
-
-    // Try sync to Supabase if live
+    // Sync to Supabase if live (AWAIT insertion & recover from FK / unique auto_id / status_id issues)
     if (isSupabaseConfigured()) {
       const supabase = createClient();
       if (supabase) {
-        const { department: _d, status: _s, assignee: _a, ...dbPayload } = newTask;
-        supabase.from('tasks').insert([dbPayload]).then(({ error }) => {
-          if (error) console.error('Supabase task insert error:', error);
-        });
-        supabase.from('task_activity_logs').insert([log]).then(({ error }) => {
-          if (error) console.error('Supabase task_activity_logs insert error:', error);
-        });
+        // Ensure we have a valid live status_id UUID from DB if missing
+        if (!newTask.status_id) {
+          const { data: liveStatuses } = await supabase
+            .from('task_statuses')
+            .select('id')
+            .eq('department_id', data.department_id)
+            .eq('is_active', true)
+            .order('display_order', { ascending: true })
+            .limit(1);
+          if (liveStatuses && liveStatuses.length > 0) {
+            newTask.status_id = liveStatuses[0].id;
+          }
+        }
+
+        // Fetch latest auto_ids from DB for this department to avoid collisions with other users/sessions
+        const { data: existingDbTasks } = await supabase
+          .from('tasks')
+          .select('auto_id, department_id')
+          .eq('department_id', data.department_id);
+        if (existingDbTasks && existingDbTasks.length > 0) {
+          newTask.auto_id = computeNextAutoId(existingDbTasks);
+        }
+
+        const buildPayload = (t: Task) => {
+          const { department: _d, status: _s, assignee: _a, is_paused: _p, ...dbPayload } = t;
+          return dbPayload;
+        };
+
+        let inserted = false;
+        let lastError: any = null;
+
+        for (let attempt = 0; attempt < 5; attempt++) {
+          const { data: insertedRow, error } = await supabase
+            .from('tasks')
+            .insert([buildPayload(newTask)])
+            .select()
+            .single();
+
+          if (!error) {
+            if (insertedRow) {
+              newTask = insertedRow as Task;
+            }
+            inserted = true;
+            break;
+          }
+
+          lastError = error;
+          const errMsg = `${error.message || ''} ${error.details || ''}`.toLowerCase();
+          console.warn(`Supabase task insert attempt ${attempt + 1} error:`, error);
+
+          // Recover from duplicate auto_id (23505)
+          if (error.code === '23505' || errMsg.includes('auto_id')) {
+            const { data: latestDbTasks } = await supabase
+              .from('tasks')
+              .select('auto_id, department_id')
+              .eq('department_id', data.department_id);
+            const fallbackSeq = Math.floor(Date.now() % 10000);
+            newTask = {
+              ...newTask,
+              auto_id: latestDbTasks
+                ? computeNextAutoId([...latestDbTasks, { auto_id: newTask.auto_id, department_id: data.department_id }])
+                : `${prefix}-${String(fallbackSeq).padStart(3, '0')}`,
+            };
+            continue;
+          }
+
+          // Recover from missing profile foreign key on created_by or assigned_to (23503)
+          if (error.code === '23503') {
+            if (errMsg.includes('created_by') && newTask.created_by) {
+              newTask = { ...newTask, created_by: null };
+              continue;
+            }
+            if (errMsg.includes('assigned_to') && newTask.assigned_to) {
+              newTask = { ...newTask, assigned_to: null };
+              continue;
+            }
+            if (errMsg.includes('status_id')) {
+              const { data: liveStatuses } = await supabase
+                .from('task_statuses')
+                .select('id')
+                .eq('department_id', data.department_id)
+                .order('display_order', { ascending: true })
+                .limit(1);
+              if (liveStatuses && liveStatuses.length > 0 && liveStatuses[0].id !== newTask.status_id) {
+                newTask = { ...newTask, status_id: liveStatuses[0].id };
+                continue;
+              }
+            }
+          }
+
+          // Recover from invalid UUID syntax on status_id (22P02)
+          if (error.code === '22P02') {
+            const { data: liveStatuses } = await supabase
+              .from('task_statuses')
+              .select('id')
+              .eq('department_id', data.department_id)
+              .order('display_order', { ascending: true })
+              .limit(1);
+            if (liveStatuses && liveStatuses.length > 0 && liveStatuses[0].id !== newTask.status_id) {
+              newTask = { ...newTask, status_id: liveStatuses[0].id };
+              continue;
+            }
+          }
+
+          break;
+        }
+
+        if (!inserted) {
+          console.error('Supabase task insert failed permanently:', lastError);
+          throw new Error(lastError?.message || 'Failed to save task to database. Please try again.');
+        }
+
+        // Insert activity log AFTER task row is committed
+        const log: TaskActivityLog = {
+          id: generateUUID(),
+          task_id: newTask.id,
+          action: 'created',
+          new_status_id: newTask.status_id,
+          changed_by: newTask.created_by || null,
+          remarks: 'Task created',
+          created_at: new Date().toISOString(),
+        };
+        setActivityLogs((prev) => [log, ...prev]);
+
+        const { error: logErr } = await supabase.from('task_activity_logs').insert([log]);
+        if (logErr && logErr.code === '23503') {
+          await supabase.from('task_activity_logs').insert([{ ...log, changed_by: null }]);
+        }
       }
+    } else {
+      const log: TaskActivityLog = {
+        id: generateUUID(),
+        task_id: newTask.id,
+        action: 'created',
+        new_status_id: newTask.status_id,
+        changed_by: user?.id || null,
+        remarks: 'Task created',
+        created_at: new Date().toISOString(),
+      };
+      setActivityLogs((prev) => [log, ...prev]);
     }
+
+    setTasks((prev) => {
+      const exists = prev.some((t) => t.id === newTask.id);
+      const updated = exists
+        ? prev.map((t) => (t.id === newTask.id ? newTask : t)).sort(sortTasksDescending)
+        : [newTask, ...prev].sort(sortTasksDescending);
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('chromadiaries_tasks', JSON.stringify(updated));
+      }
+      return updated;
+    });
 
     return newTask;
   };
@@ -840,12 +1032,38 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     const createdTasks: Task[] = [];
     const createdLogs: TaskActivityLog[] = [];
 
+    const supabase = isSupabaseConfigured() ? createClient() : null;
+
+    // Pre-fetch existing auto_ids per department from Supabase to guarantee zero collisions
+    const uniqueDeptIds = Array.from(new Set(tasksData.map((d) => d.department_id)));
+    if (supabase) {
+      for (const deptId of uniqueDeptIds) {
+        const { data: existingDbTasks } = await supabase
+          .from('tasks')
+          .select('auto_id')
+          .eq('department_id', deptId);
+        const combined = [
+          ...tasks.filter((t) => t.department_id === deptId).map((t) => t.auto_id),
+          ...(existingDbTasks || []).map((t: any) => t.auto_id),
+        ];
+        deptExistingSeqs[deptId] = new Set<number>(
+          combined
+            .filter(Boolean)
+            .map((aid) => {
+              const match = String(aid).match(/-(\d+)$/);
+              return match ? parseInt(match[1], 10) : 0;
+            })
+            .filter((n) => n > 0)
+        );
+      }
+    }
+
     for (const data of tasksData) {
       const deptId = data.department_id;
       if (!deptExistingSeqs[deptId]) {
         deptExistingSeqs[deptId] = new Set<number>(
           tasks
-            .filter((t) => t.department_id === deptId && !t.is_archived && t.auto_id)
+            .filter((t) => t.department_id === deptId && t.auto_id)
             .map((t) => {
               const match = t.auto_id?.match(/-(\d+)$/);
               return match ? parseInt(match[1], 10) : 0;
@@ -865,7 +1083,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       const auto_id = `${prefix}-${String(nextSeq).padStart(3, '0')}`;
 
       const deptStatuses = getStatusesForDepartment(deptId);
-      const initialStatus = deptStatuses[0]?.id || '';
+      const initialStatus = toValidUUIDOrNull(deptStatuses[0]?.id) || '';
 
       const newTask: Task = {
         id: generateUUID(),
@@ -873,15 +1091,15 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         department_id: deptId,
         title: data.title.trim(),
         description: data.description?.trim() || '',
-        status_id: data.status_id || initialStatus,
+        status_id: toValidUUIDOrNull(data.status_id) || initialStatus,
         category: data.category?.trim() || 'General',
-        assigned_to: data.assigned_to || null,
+        assigned_to: toValidUUIDOrNull(data.assigned_to),
         deadline: data.deadline || null,
         author_name: data.author_name?.trim() || '',
         profile_link: data.profile_link?.trim() || '',
         custom_fields: data.custom_fields || {},
         is_archived: false,
-        created_by: user?.id || null,
+        created_by: toValidUUIDOrNull(user?.id),
         created_at: now,
         updated_at: now,
       };
@@ -893,28 +1111,47 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         task_id: newTask.id,
         action: 'created',
         new_status_id: newTask.status_id,
-        changed_by: user?.id || null,
+        changed_by: toValidUUIDOrNull(user?.id),
         remarks: 'Bulk imported from Excel file',
         created_at: now,
       });
     }
 
-    setTasks((prev) => [...createdTasks, ...prev].sort(sortTasksDescending));
-    setActivityLogs((prev) => [...createdLogs, ...prev]);
-
-    // Sync to Supabase if live
-    if (isSupabaseConfigured()) {
-      const supabase = createClient();
-      if (supabase) {
-        const payloads = createdTasks.map(({ department: _d, status: _s, assignee: _a, ...dbPayload }) => dbPayload);
-        supabase.from('tasks').insert(payloads).then(({ error }) => {
-          if (error) console.error('Supabase bulk task insert error:', error);
-        });
-        supabase.from('task_activity_logs').insert(createdLogs).then(({ error }) => {
-          if (error) console.error('Supabase bulk activity logs error:', error);
-        });
+    // Sync to Supabase if live (await & recover from created_by FK error if needed)
+    if (supabase) {
+      let payloads = createdTasks.map(({ department: _d, status: _s, assignee: _a, is_paused: _p, ...dbPayload }) => dbPayload);
+      let { error } = await supabase.from('tasks').insert(payloads);
+      if (error && error.code === '23503') {
+        const errMsg = `${error.message || ''} ${error.details || ''}`.toLowerCase();
+        if (errMsg.includes('created_by')) {
+          payloads = payloads.map((p) => ({ ...p, created_by: null }));
+          const retry = await supabase.from('tasks').insert(payloads);
+          error = retry.error;
+        }
+        if (error && error.code === '23503' && `${error.message || ''} ${error.details || ''}`.toLowerCase().includes('assigned_to')) {
+          payloads = payloads.map((p) => ({ ...p, assigned_to: null }));
+          const retry = await supabase.from('tasks').insert(payloads);
+          error = retry.error;
+        }
+      }
+      if (error) {
+        console.error('Supabase bulk task insert error:', error);
+      } else {
+        const { error: logErr } = await supabase.from('task_activity_logs').insert(createdLogs);
+        if (logErr && logErr.code === '23503') {
+          await supabase.from('task_activity_logs').insert(createdLogs.map((l) => ({ ...l, changed_by: null })));
+        }
       }
     }
+
+    setTasks((prev) => {
+      const updated = [...createdTasks, ...prev].sort(sortTasksDescending);
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('chromadiaries_tasks', JSON.stringify(updated));
+      }
+      return updated;
+    });
+    setActivityLogs((prev) => [...createdLogs, ...prev]);
 
     return createdTasks;
   };
@@ -931,8 +1168,8 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     const { isFinished } = isTaskQualifyingFinished(tempUpdatedTask, statuses, deptSlug);
 
     const now = new Date().toISOString();
-    setTasks((prev) =>
-      prev.map((t) => {
+    setTasks((prev) => {
+      const updated = prev.map((t) => {
         if (t.id === taskId) {
           return {
             ...t,
@@ -943,8 +1180,12 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           };
         }
         return t;
-      })
-    );
+      });
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('chromadiaries_tasks', JSON.stringify(updated));
+      }
+      return updated;
+    });
 
     // Record activity log
     const log: TaskActivityLog = {
@@ -953,7 +1194,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       action: 'status_changed',
       previous_status_id: previousStatusId,
       new_status_id: newStatusId,
-      changed_by: user?.id || null,
+      changed_by: toValidUUIDOrNull(user?.id),
       remarks: remarks || '',
       created_at: now,
     };
@@ -963,7 +1204,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     if (isSupabaseConfigured()) {
       const supabase = createClient();
       if (supabase) {
-        supabase
+        const { error } = await supabase
           .from('tasks')
           .update({
             status_id: newStatusId,
@@ -971,13 +1212,13 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
             completed_at: isFinished ? now : null,
             rejection_reason: remarks || task.rejection_reason,
           })
-          .eq('id', taskId)
-          .then(({ error }) => {
-            if (error) console.error('Supabase updateTaskStatus error:', error);
-          });
-        supabase.from('task_activity_logs').insert([log]).then(({ error }) => {
-          if (error) console.error('Supabase log insert error:', error);
-        });
+          .eq('id', taskId);
+        if (error) console.error('Supabase updateTaskStatus error:', error);
+
+        const { error: logErr } = await supabase.from('task_activity_logs').insert([log]);
+        if (logErr && logErr.code === '23503') {
+          await supabase.from('task_activity_logs').insert([{ ...log, changed_by: null }]);
+        }
       }
     }
 
@@ -985,16 +1226,30 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   };
 
   const updateTask = async (taskId: string, updates: Partial<Task>): Promise<boolean> => {
-    setTasks((prev) =>
-      prev.map((t) => (t.id === taskId ? { ...t, ...updates, updated_at: new Date().toISOString() } : t))
-    );
+    const nowIso = new Date().toISOString();
+    setTasks((prev) => {
+      const updated = prev.map((t) => (t.id === taskId ? { ...t, ...updates, updated_at: nowIso } : t));
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('chromadiaries_tasks', JSON.stringify(updated));
+      }
+      return updated;
+    });
     if (isSupabaseConfigured()) {
       const supabase = createClient();
       if (supabase) {
-        const { department: _d, status: _s, assignee: _a, ...dbUpdates } = updates;
-        supabase.from('tasks').update(dbUpdates).eq('id', taskId).then(({ error }) => {
-          if (error) console.error('Supabase updateTask error:', error);
-        });
+        const { department: _d, status: _s, assignee: _a, is_paused: _p, ...rawUpdates } = updates;
+        const dbUpdates: Record<string, any> = { ...rawUpdates, updated_at: nowIso };
+        if ('assigned_to' in dbUpdates) {
+          dbUpdates.assigned_to = toValidUUIDOrNull(dbUpdates.assigned_to);
+        }
+        const { error } = await supabase.from('tasks').update(dbUpdates).eq('id', taskId);
+        if (error) {
+          if (error.code === '23503' && 'assigned_to' in dbUpdates) {
+            await supabase.from('tasks').update({ ...dbUpdates, assigned_to: null }).eq('id', taskId);
+          } else {
+            console.error('Supabase updateTask error:', error);
+          }
+        }
       }
     }
     return true;

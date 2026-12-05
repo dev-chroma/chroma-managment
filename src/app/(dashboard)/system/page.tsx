@@ -305,9 +305,6 @@ export default function SystemControlPage() {
         <h1 className="text-2xl font-extrabold tracking-tight text-foreground mt-1">
           System Control & Workflow Configuration
         </h1>
-        <p className="text-xs text-muted-foreground mt-0.5">
-          Configure dynamic department statuses, adjust weekly workload quotas, and inspect audit trails.
-        </p>
       </div>
 
       {/* Global Status Notification Banner */}

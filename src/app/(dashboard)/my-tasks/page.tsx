@@ -83,9 +83,6 @@ export default function MyTasksPage() {
           <Layers className="h-6 w-6 text-primary" />
           <span>My Assigned Tasks</span>
         </h1>
-        <p className="text-xs text-muted-foreground mt-0.5">
-          Assignments assigned directly to you. Update workflow stages and maintain weekly target goals.
-        </p>
       </div>
 
       {/* Quick Telemetry Cards */}

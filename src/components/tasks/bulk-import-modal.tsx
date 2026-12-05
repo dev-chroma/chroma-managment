@@ -560,7 +560,7 @@ export function BulkImportModal({
                     <tr>
                       <th className="py-2.5 px-3">Status</th>
                       <th className="py-2.5 px-3">Title</th>
-                      <th className="py-2.5 px-3">Author</th>
+                      {department?.slug === 'editing' && <th className="py-2.5 px-3">Author</th>}
                       <th className="py-2.5 px-3">Category</th>
                       <th className="py-2.5 px-3">Assignee</th>
                       <th className="py-2.5 px-3">Deadline</th>
@@ -594,9 +594,11 @@ export function BulkImportModal({
                           {row.title || <span className="text-rose-500 italic">[Empty Title]</span>}
                         </td>
 
-                        <td className="py-2 px-3 text-muted-foreground max-w-[120px] truncate">
-                          {row.author_name || '—'}
-                        </td>
+                        {department?.slug === 'editing' && (
+                          <td className="py-2 px-3 text-muted-foreground max-w-[120px] truncate">
+                            {row.author_name || '—'}
+                          </td>
+                        )}
 
                         <td className="py-2 px-3">
                           <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-muted text-foreground">

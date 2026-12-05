@@ -70,10 +70,12 @@ export function EditTaskModal({
     setIsSaving(true);
     setError(null);
     try {
+      const showAuthorAndLink = !department?.slug || department.slug === 'editing';
+      const showLink = showAuthorAndLink || department?.slug === 'programe';
       await onSave(task.id, {
         title: title.trim(),
-        author_name: authorName.trim() || undefined,
-        profile_link: profileLink.trim() || undefined,
+        ...(showAuthorAndLink ? { author_name: authorName.trim() || '' } : {}),
+        ...(showLink ? { profile_link: profileLink.trim() || '' } : {}),
         category: category.trim(),
         custom_fields: {
           ...task.custom_fields,
@@ -82,7 +84,7 @@ export function EditTaskModal({
         },
         assigned_to: assignedTo || null,
         deadline: deadline ? new Date(deadline).toISOString() : null,
-        description: description.trim() || undefined,
+        description: description.trim() || '',
       });
       onClose();
     } catch {
@@ -195,30 +197,32 @@ export function EditTaskModal({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {/* Author Name or Venue */}
-            <div>
-              <label className="block font-semibold text-foreground mb-1">
-                {department?.slug === 'programe' ? 'Event Venue / Platform' : 'Author / Creator Name'}
-              </label>
-              {department?.slug === 'programe' ? (
-                <input
-                  type="text"
-                  value={eventVenue}
-                  onChange={(e) => setEventVenue(e.target.value)}
-                  placeholder="e.g. Main Auditorium / Seminar Hall B"
-                  className="w-full bg-background border border-border rounded-xl px-3 py-2 text-foreground focus:ring-1 focus:ring-primary text-xs"
-                />
-              ) : (
-                <input
-                  type="text"
-                  value={authorName}
-                  onChange={(e) => setAuthorName(e.target.value)}
-                  placeholder="Author name"
-                  className="w-full bg-background border border-border rounded-xl px-3 py-2 text-foreground focus:ring-1 focus:ring-primary text-xs"
-                />
-              )}
-            </div>
+          <div className={(!department?.slug || department.slug === 'editing' || department.slug === 'programe') ? 'grid grid-cols-1 sm:grid-cols-2 gap-3' : ''}>
+            {/* Author Name (Editing only) or Venue (Programe only) */}
+            {(!department?.slug || department.slug === 'editing' || department.slug === 'programe') && (
+              <div>
+                <label className="block font-semibold text-foreground mb-1">
+                  {department?.slug === 'programe' ? 'Event Venue / Platform' : 'Author Name'}
+                </label>
+                {department?.slug === 'programe' ? (
+                  <input
+                    type="text"
+                    value={eventVenue}
+                    onChange={(e) => setEventVenue(e.target.value)}
+                    placeholder="e.g. Main Auditorium / Seminar Hall B"
+                    className="w-full bg-background border border-border rounded-xl px-3 py-2 text-foreground focus:ring-1 focus:ring-primary text-xs"
+                  />
+                ) : (
+                  <input
+                    type="text"
+                    value={authorName}
+                    onChange={(e) => setAuthorName(e.target.value)}
+                    placeholder="Author name"
+                    className="w-full bg-background border border-border rounded-xl px-3 py-2 text-foreground focus:ring-1 focus:ring-primary text-xs"
+                  />
+                )}
+              </div>
+            )}
 
             {/* Deadline */}
             <div>
@@ -235,20 +239,22 @@ export function EditTaskModal({
             </div>
           </div>
 
-          {/* Profile Link / Event URL */}
-          <div>
-            <label className="block font-semibold text-foreground mb-1 flex items-center gap-1.5">
-              <LinkIcon className="h-3.5 w-3.5 text-primary" />
-              <span>{department?.slug === 'programe' ? 'Program Live Link / Portal URL' : 'Author Profile Link'}</span>
-            </label>
-            <input
-              type="url"
-              value={profileLink}
-              onChange={(e) => setProfileLink(e.target.value)}
-              placeholder="https://www.chromadiaries.in/..."
-              className="w-full bg-background border border-border rounded-xl px-3 py-2 text-foreground font-mono text-[11px] focus:ring-1 focus:ring-primary text-xs"
-            />
-          </div>
+          {/* Profile Link (Editing only) / Event URL (Programe only) */}
+          {(!department?.slug || department.slug === 'editing' || department.slug === 'programe') && (
+            <div>
+              <label className="block font-semibold text-foreground mb-1 flex items-center gap-1.5">
+                <LinkIcon className="h-3.5 w-3.5 text-primary" />
+                <span>{department?.slug === 'programe' ? 'Program Live Link / Portal URL' : 'Author Profile Link'}</span>
+              </label>
+              <input
+                type="url"
+                value={profileLink}
+                onChange={(e) => setProfileLink(e.target.value)}
+                placeholder="https://www.chromadiaries.in/..."
+                className="w-full bg-background border border-border rounded-xl px-3 py-2 text-foreground font-mono text-[11px] focus:ring-1 focus:ring-primary text-xs"
+              />
+            </div>
+          )}
 
           {/* Description */}
           <div>

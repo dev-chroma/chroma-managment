@@ -116,9 +116,6 @@ export default function WorkspaceTodoPage() {
             </span>
             <span>Workspace To-Do List</span>
           </h1>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            Personal productivity checklist & delegated team assignments with real-time progress accountability.
-          </p>
         </div>
 
         <button

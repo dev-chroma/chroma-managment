@@ -189,9 +189,6 @@ export default function RoleRequestsPage() {
             <GitPullRequest className="h-6 w-6 text-primary" />
             <span>Role & Department Requests</span>
           </h1>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            Submit elevation requests or department transfers for Owner and Admin review.
-          </p>
         </div>
 
         <button

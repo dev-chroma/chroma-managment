@@ -374,9 +374,6 @@ export default function TasksOversightPage() {
             <Layers className="h-6 w-6 text-primary" />
             <span>Team Task Management & Oversight</span>
           </h1>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            Audit team member tasks, delivery pacing, deadlines, and edit or pause workflow items.
-          </p>
         </div>
 
         {/* Export & Action Buttons */}

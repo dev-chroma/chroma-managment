@@ -273,14 +273,14 @@ export function TaskDetailModal({
             </span>
           </div>
 
-          {task.author_name && (
+          {task.author_name && department.slug === 'editing' && (
             <div>
               <span className="text-muted-foreground block text-[11px]">Author</span>
               <span className="font-semibold text-foreground mt-1 block">{task.author_name}</span>
             </div>
           )}
 
-          {task.profile_link && (
+          {task.profile_link && (department.slug === 'editing' || department.slug === 'programe') && (
             <div>
               <span className="text-muted-foreground block text-[11px]">Profile / Link</span>
               <a

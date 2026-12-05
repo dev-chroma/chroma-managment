@@ -345,9 +345,6 @@ export default function ProgrammeWorkspacePage() {
             </span>
             Programme Workspace
           </h1>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            Create, plan, assign, schedule, execute, and monitor all flagship youth programmes and events.
-          </p>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">

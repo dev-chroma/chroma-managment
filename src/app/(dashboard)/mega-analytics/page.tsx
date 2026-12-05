@@ -132,9 +132,6 @@ export default function MegaAnalyticsPage() {
             <BarChart3 className="h-6 w-6 text-primary" />
             <span>Executive Analysis & Telemetry</span>
           </h1>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            Comprehensive workload, historical carry-forward balance, and cross-department metrics.
-          </p>
         </div>
 
         {/* Filters & Export Actions */}
@@ -252,7 +249,7 @@ export default function MegaAnalyticsPage() {
             <span>On-Time vs Delayed Delivery Audit</span>
           </h2>
           <p className="text-xs text-muted-foreground mt-0.5">
-            Strict delivery pacing evaluated against task deadlines. On-time indicates completion on or before the due date.
+            Strict delivery pacing evaluated against task deadlines. Score = On-Time ÷ (Finished + Overdue).
           </p>
         </div>
 
@@ -295,7 +292,8 @@ export default function MegaAnalyticsPage() {
                     }
                   }
 
-                  const reliabilityRate = finished > 0 ? Math.round((onTime / finished) * 100) : 100;
+                  const evaluated = finished + overdue;
+                  const reliabilityRate = evaluated > 0 ? Math.round((onTime / evaluated) * 100) : 0;
 
                   return (
                     <tr key={dept.id} className="hover:bg-muted/30 transition-colors">
@@ -316,6 +314,7 @@ export default function MegaAnalyticsPage() {
                       <td className="py-3 px-4 text-right font-mono font-black text-foreground">
                         <span className={cn(
                           'px-2 py-0.5 rounded-full text-xs',
+                          evaluated === 0 ? 'bg-muted text-muted-foreground' :
                           reliabilityRate >= 80 ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' :
                           reliabilityRate >= 50 ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400' :
                           'bg-rose-500/10 text-rose-500'
@@ -372,7 +371,8 @@ export default function MegaAnalyticsPage() {
                     }
                   }
 
-                  const paceScore = finished > 0 ? Math.round((onTime / finished) * 100) : 100;
+                  const evaluated = finished + overdue;
+                  const paceScore = evaluated > 0 ? Math.round((onTime / evaluated) * 100) : 0;
 
                   return (
                     <tr key={member.id} className="hover:bg-muted/30 transition-colors">
@@ -402,6 +402,7 @@ export default function MegaAnalyticsPage() {
                       <td className="py-3 px-4 text-right font-mono font-black text-foreground">
                         <span className={cn(
                           'px-2 py-0.5 rounded-full text-xs',
+                          evaluated === 0 ? 'bg-muted text-muted-foreground' :
                           paceScore >= 80 ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' :
                           paceScore >= 50 ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400' :
                           'bg-rose-500/10 text-rose-500'
@@ -547,7 +548,7 @@ export default function MegaAnalyticsPage() {
             <span>On-Time vs Delayed Delivery Audit</span>
           </h2>
           <p className="text-xs text-muted-foreground mt-0.5">
-            Strict delivery pacing evaluated against task deadlines. On-time indicates completion on or before the due date.
+            Strict delivery pacing evaluated against task deadlines. Score = On-Time ÷ (Finished + Overdue).
           </p>
         </div>
 
@@ -590,7 +591,8 @@ export default function MegaAnalyticsPage() {
                     }
                   }
 
-                  const reliabilityRate = finished > 0 ? Math.round((onTime / finished) * 100) : 100;
+                  const evaluated = finished + overdue;
+                  const reliabilityRate = evaluated > 0 ? Math.round((onTime / evaluated) * 100) : 0;
 
                   return (
                     <tr key={dept.id} className="hover:bg-muted/30 transition-colors">
@@ -611,6 +613,7 @@ export default function MegaAnalyticsPage() {
                       <td className="py-3 px-4 text-right font-mono font-black text-foreground">
                         <span className={cn(
                           'px-2 py-0.5 rounded-full text-xs',
+                          evaluated === 0 ? 'bg-muted text-muted-foreground' :
                           reliabilityRate >= 80 ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' :
                           reliabilityRate >= 50 ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400' :
                           'bg-rose-500/10 text-rose-500'
@@ -667,7 +670,8 @@ export default function MegaAnalyticsPage() {
                     }
                   }
 
-                  const paceScore = finished > 0 ? Math.round((onTime / finished) * 100) : 100;
+                  const evaluated = finished + overdue;
+                  const paceScore = evaluated > 0 ? Math.round((onTime / evaluated) * 100) : 0;
 
                   return (
                     <tr key={member.id} className="hover:bg-muted/30 transition-colors">
@@ -697,6 +701,7 @@ export default function MegaAnalyticsPage() {
                       <td className="py-3 px-4 text-right font-mono font-black text-foreground">
                         <span className={cn(
                           'px-2 py-0.5 rounded-full text-xs',
+                          evaluated === 0 ? 'bg-muted text-muted-foreground' :
                           paceScore >= 80 ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' :
                           paceScore >= 50 ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400' :
                           'bg-rose-500/10 text-rose-500'

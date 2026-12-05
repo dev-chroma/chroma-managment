@@ -295,9 +295,6 @@ export default function TeamMembersPage() {
             <Users className="h-6 w-6 text-primary" />
             <span>Team Members ({filteredMembers.length})</span>
           </h1>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            View member telemetry, edit user credentials, create accounts, and manage departmental permissions.
-          </p>
         </div>
 
         <div className="flex items-center gap-2.5">
@@ -396,7 +393,7 @@ export default function TeamMembersPage() {
             if (isFinished) completedCount++;
           }
 
-          const completionRate = totalAssigned > 0 ? Math.round((completedCount / totalAssigned) * 100) : 100;
+          const completionRate = totalAssigned > 0 ? Math.round((completedCount / totalAssigned) * 100) : 0;
           const dept = departments.find((d) => d.id === member.department_id);
           const canManageThisMember = role === 'owner' || (role === 'admin' && member.department_id === user?.department_id);
           const isLeadership = member.system_role === 'owner' || member.system_role === 'admin';
@@ -591,7 +588,7 @@ export default function TeamMembersPage() {
                     const { isFinished } = isTaskQualifyingFinished(t, statuses, dept?.slug || 'editing');
                     if (isFinished) completedCount++;
                   }
-                  const completionRate = totalAssigned > 0 ? Math.round((completedCount / totalAssigned) * 100) : 100;
+                  const completionRate = totalAssigned > 0 ? Math.round((completedCount / totalAssigned) * 100) : 0;
                   const dept = departments.find((d) => d.id === member.department_id);
                   const canManageThisMember = role === 'owner' || (role === 'admin' && member.department_id === user?.department_id);
                   const isLeadership = member.system_role === 'owner' || member.system_role === 'admin';
@@ -1190,7 +1187,7 @@ export default function TeamMembersPage() {
                   required
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="e.g. member@123"
+                  placeholder="Enter password"
                   className="w-full bg-background border border-border rounded-xl px-3 py-2 text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-primary"
                 />
                 <span className="text-[10px] text-muted-foreground mt-0.5 block">

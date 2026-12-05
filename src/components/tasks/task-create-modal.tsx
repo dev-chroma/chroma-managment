@@ -50,6 +50,9 @@ export function TaskCreateModal({
   const [profileLink, setProfileLink] = useState('');
   const [customField1, setCustomField1] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+
+  const showAuthorAndLink = department.slug === 'editing';
 
   // Sync category default if department changes
   React.useEffect(() => {
@@ -67,6 +70,7 @@ export function TaskCreateModal({
     const finalCategory = isCustomCategory ? (customCategoryInput.trim() || 'General') : category;
 
     setIsSubmitting(true);
+    setSubmitError(null);
     try {
       const custom_fields: Record<string, any> = {};
       if (department.slug === 'media') custom_fields.dimensions = customField1;
@@ -81,8 +85,8 @@ export function TaskCreateModal({
         category: finalCategory,
         assigned_to: assignedTo || null,
         deadline: deadline ? new Date(deadline).toISOString() : null,
-        author_name: authorName,
-        profile_link: profileLink,
+        author_name: showAuthorAndLink ? authorName : '',
+        profile_link: showAuthorAndLink ? profileLink : '',
         custom_fields,
       });
 
@@ -95,6 +99,8 @@ export function TaskCreateModal({
       setCustomField1('');
       setIsCustomCategory(false);
       setCustomCategoryInput('');
+    } catch (err: any) {
+      setSubmitError(err?.message || 'Could not save task to database. Please try again.');
     } finally {
       setIsSubmitting(false);
     }
@@ -143,6 +149,13 @@ export function TaskCreateModal({
         )}
 
         <form onSubmit={handleSubmit} className="mt-4 space-y-4 text-xs">
+          {submitError && (
+            <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-500 text-xs flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{submitError}</span>
+            </div>
+          )}
+
           {/* Title */}
           <div>
             <label className="block font-semibold text-foreground mb-1">
@@ -165,31 +178,33 @@ export function TaskCreateModal({
             />
           </div>
 
-          {/* Author & Profile Link (Available across workflows) */}
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block font-semibold text-foreground mb-1">
-                {department.slug === 'editing' ? 'Youth Author Name' : 'Author / Contributor Name'}
-              </label>
-              <input
-                type="text"
-                value={authorName}
-                onChange={(e) => setAuthorName(e.target.value)}
-                placeholder="e.g. Midlaj or Rohan Varma"
-                className="w-full bg-background border border-border rounded-lg px-3 py-2 text-foreground focus:outline-none focus:ring-1 focus:ring-primary text-xs"
-              />
+          {/* Author & Profile Link (Only for Editing workspace) */}
+          {showAuthorAndLink && (
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold text-foreground mb-1">
+                  Youth Author Name
+                </label>
+                <input
+                  type="text"
+                  value={authorName}
+                  onChange={(e) => setAuthorName(e.target.value)}
+                  placeholder="e.g. Midlaj or Rohan Varma"
+                  className="w-full bg-background border border-border rounded-lg px-3 py-2 text-foreground focus:outline-none focus:ring-1 focus:ring-primary text-xs"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-foreground mb-1">Profile / Submission Link</label>
+                <input
+                  type="url"
+                  value={profileLink}
+                  onChange={(e) => setProfileLink(e.target.value)}
+                  placeholder="https://www.chromadiaries.in/profile/..."
+                  className="w-full bg-background border border-border rounded-lg px-3 py-2 text-foreground focus:outline-none focus:ring-1 focus:ring-primary text-xs"
+                />
+              </div>
             </div>
-            <div>
-              <label className="block font-semibold text-foreground mb-1">Profile / Submission Link</label>
-              <input
-                type="url"
-                value={profileLink}
-                onChange={(e) => setProfileLink(e.target.value)}
-                placeholder="https://www.chromadiaries.in/profile/..."
-                className="w-full bg-background border border-border rounded-lg px-3 py-2 text-foreground focus:outline-none focus:ring-1 focus:ring-primary text-xs"
-              />
-            </div>
-          </div>
+          )}
 
           {department.slug === 'media' && (
             <div>

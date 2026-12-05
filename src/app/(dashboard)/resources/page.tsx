@@ -94,9 +94,6 @@ export default function ResourceCenterPage() {
             <FolderArchive className="h-6 w-6 text-primary" />
             <span>Resource Center</span>
           </h1>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            Central repository for brand kits, editorial guidelines, design templates, and reference materials.
-          </p>
         </div>
 
         {canAddOrDelete && (

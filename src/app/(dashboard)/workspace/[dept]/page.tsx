@@ -210,9 +210,6 @@ export default function DepartmentWorkspacePage() {
           <h1 className="text-2xl font-extrabold tracking-tight text-foreground mt-1">
             {department.name}
           </h1>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            {department.description} · Target: <span className="font-semibold text-foreground">{department.default_weekly_target}</span> per {department.responsible_role_title}
-          </p>
         </div>
 
         <div className="flex items-center gap-2.5">
@@ -306,9 +303,6 @@ export default function DepartmentWorkspacePage() {
                   Rule: Planned, Progress, Sheduled = Progress
                 </span>
               </div>
-              <p className="text-muted-foreground text-[11px] mt-0.5">
-                All programmes in Planned, Progress, and Sheduled stages are counted as active Progress. Completed programs count as Finished.
-              </p>
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0 border-t md:border-t-0 pt-2 md:pt-0 border-border/40">
@@ -525,7 +519,7 @@ export default function DepartmentWorkspacePage() {
                         <span className="truncate max-w-[200px]">{task.custom_fields.event_venue}</span>
                       </span>
                     )}
-                    {task.author_name && deptSlug !== 'programe' && (
+                    {task.author_name && deptSlug === 'editing' && (
                       <span className="text-[11px] text-muted-foreground">
                         Author: <strong className="text-foreground">{task.author_name}</strong>
                       </span>
@@ -721,8 +715,12 @@ export default function DepartmentWorkspacePage() {
                 <tr className="border-b border-border bg-muted/40 text-muted-foreground font-bold tracking-wider text-[11px] uppercase">
                   <th className="py-3.5 px-4 font-bold text-foreground">ID</th>
                   <th className="py-3.5 px-4 font-bold text-foreground">TITLE</th>
-                  <th className="py-3.5 px-4 font-bold text-foreground">{deptSlug === 'programe' ? 'EVENT VENUE' : 'AUTHOR'}</th>
-                  <th className="py-3.5 px-4 font-bold text-foreground">{deptSlug === 'programe' ? 'CHECKLIST / TODOS' : 'PROFILE LINK'}</th>
+                  {(deptSlug === 'editing' || deptSlug === 'programe') && (
+                    <th className="py-3.5 px-4 font-bold text-foreground">{deptSlug === 'programe' ? 'EVENT VENUE' : 'AUTHOR'}</th>
+                  )}
+                  {(deptSlug === 'editing' || deptSlug === 'programe') && (
+                    <th className="py-3.5 px-4 font-bold text-foreground">{deptSlug === 'programe' ? 'CHECKLIST / TODOS' : 'PROFILE LINK'}</th>
+                  )}
                   <th className="py-3.5 px-4 font-bold text-foreground">CATEGORY</th>
                   <th className="py-3.5 px-4 font-bold text-foreground">STATUS</th>
                   <th className="py-3.5 px-4 font-bold text-foreground">ASSIGNEE</th>
@@ -767,48 +765,52 @@ export default function DepartmentWorkspacePage() {
                         </div>
                       </td>
 
-                      {/* AUTHOR OR VENUE */}
-                      <td className="py-3.5 px-4 text-muted-foreground whitespace-nowrap">
-                        {deptSlug === 'programe' ? (
-                          <div className="flex items-center gap-1.5 text-xs text-foreground font-medium">
-                            <span>📍</span>
-                            <span className="truncate max-w-[180px]">{task.custom_fields?.event_venue || 'Auditorium'}</span>
-                          </div>
-                        ) : (
-                          task.author_name || '—'
-                        )}
-                      </td>
-
-                      {/* PROFILE LINK OR CHECKLIST */}
-                      <td className="py-3.5 px-4 text-muted-foreground max-w-[220px] truncate font-mono text-[11px]">
-                        {deptSlug === 'programe' ? (
-                          programTodos.length > 0 ? (
-                            <div className="flex items-center gap-2">
-                              <span className="font-semibold text-foreground text-xs">{completedTodosCount}/{programTodos.length}</span>
-                              <div className="w-16 h-1.5 bg-muted rounded-full overflow-hidden">
-                                <div className="h-full bg-emerald-500 rounded-full" style={{ width: `${todoPercentage}%` }} />
-                              </div>
-                              <span className="text-[10px] text-muted-foreground">({todoPercentage}%)</span>
+                      {/* AUTHOR OR VENUE (Editing & Programe only) */}
+                      {(deptSlug === 'editing' || deptSlug === 'programe') && (
+                        <td className="py-3.5 px-4 text-muted-foreground whitespace-nowrap">
+                          {deptSlug === 'programe' ? (
+                            <div className="flex items-center gap-1.5 text-xs text-foreground font-medium">
+                              <span>📍</span>
+                              <span className="truncate max-w-[180px]">{task.custom_fields?.event_venue || 'Auditorium'}</span>
                             </div>
                           ) : (
-                            <span className="text-muted-foreground italic font-sans text-xs">No checklist</span>
-                          )
-                        ) : task.profile_link ? (
-                          <a
-                            href={task.profile_link}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            onClick={(e) => e.stopPropagation()}
-                            className="hover:text-primary hover:underline flex items-center gap-1 truncate"
-                            title={task.profile_link}
-                          >
-                            <span className="truncate">{task.profile_link}</span>
-                            <ExternalLink className="h-3 w-3 shrink-0 opacity-70" />
-                          </a>
-                        ) : (
-                          '—'
-                        )}
-                      </td>
+                            task.author_name || '—'
+                          )}
+                        </td>
+                      )}
+
+                      {/* PROFILE LINK OR CHECKLIST (Editing & Programe only) */}
+                      {(deptSlug === 'editing' || deptSlug === 'programe') && (
+                        <td className="py-3.5 px-4 text-muted-foreground max-w-[220px] truncate font-mono text-[11px]">
+                          {deptSlug === 'programe' ? (
+                            programTodos.length > 0 ? (
+                              <div className="flex items-center gap-2">
+                                <span className="font-semibold text-foreground text-xs">{completedTodosCount}/{programTodos.length}</span>
+                                <div className="w-16 h-1.5 bg-muted rounded-full overflow-hidden">
+                                  <div className="h-full bg-emerald-500 rounded-full" style={{ width: `${todoPercentage}%` }} />
+                                </div>
+                                <span className="text-[10px] text-muted-foreground">({todoPercentage}%)</span>
+                              </div>
+                            ) : (
+                              <span className="text-muted-foreground italic font-sans text-xs">No checklist</span>
+                            )
+                          ) : task.profile_link ? (
+                            <a
+                              href={task.profile_link}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={(e) => e.stopPropagation()}
+                              className="hover:text-primary hover:underline flex items-center gap-1 truncate"
+                              title={task.profile_link}
+                            >
+                              <span className="truncate">{task.profile_link}</span>
+                              <ExternalLink className="h-3 w-3 shrink-0 opacity-70" />
+                            </a>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                      )}
 
                       {/* CATEGORY */}
                       <td className="py-3.5 px-4 text-muted-foreground whitespace-nowrap font-medium">

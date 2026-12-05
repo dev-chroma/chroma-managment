@@ -447,9 +447,6 @@ export default function FinancialWorkspacePage() {
             </span>
             <span>Financial Workspace</span>
           </h1>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            Cash Ledger, Auto Reconciliation, and Two Workspace Sheets (SS1 & SS2) Student Donation Management.
-          </p>
         </div>
 
         {/* Global Finance Actions & Live Sheet Status */}

@@ -178,9 +178,6 @@ export default function LoginPage() {
               className="h-9 w-auto object-contain max-w-[240px]"
             />
           </div>
-          <p className="text-xs text-muted-foreground">
-            Centralized Editorial Management & Workspace Studio
-          </p>
         </div>
 
         {/* Tab Navigation: Sign In / Request */}

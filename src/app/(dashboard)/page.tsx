@@ -51,16 +51,15 @@ export default function DashboardPage() {
     return !isFinished && t.deadline && isBefore(parseISO(t.deadline), now);
   });
 
-  // Incomplete Task Parameters detection (Missing deadline, profile_link, assigned_to, or description)
+  // Incomplete Task Parameters detection (Missing deadline, assigned_to, or profile_link for editing)
   const incompleteParamTasks = activeTasks.filter((t) => {
     const dept = departments.find((d) => d.id === t.department_id);
     const isFinished = classifyTaskStatus(t, statuses, dept?.slug || 'editing') === 'completed';
     if (isFinished) return false;
     const missingDeadline = !t.deadline;
-    const missingLink = !t.profile_link;
+    const missingLink = dept?.slug === 'editing' && !t.profile_link;
     const missingAssignee = !t.assigned_to;
-    const missingDescription = !t.description || !t.description.trim();
-    return missingDeadline || missingLink || missingAssignee || missingDescription;
+    return missingDeadline || missingLink || missingAssignee;
   });
 
   // Recently finished tasks (including Completed and Rejected writings)
@@ -91,7 +90,7 @@ export default function DashboardPage() {
 
   const completionPercent = activeTasks.length > 0 
     ? Math.round((completedCount / activeTasks.length) * 100) 
-    : 100;
+    : 0;
 
   return (
     <div className="p-5 md:p-8 space-y-7 max-w-7xl mx-auto">
@@ -101,9 +100,6 @@ export default function DashboardPage() {
           <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight text-foreground">
             Welcome back {user?.full_name || 'Admin'}
           </h1>
-          <p className="text-xs text-muted-foreground mt-1">
-            Monitor and control department workflows, magazine publishing, and editorial telemetry today.
-          </p>
         </div>
 
         <div className="flex items-center gap-2.5 self-start md:self-auto flex-wrap">
@@ -297,9 +293,6 @@ export default function DashboardPage() {
             <h2 className="text-base font-extrabold text-foreground tracking-tight">
               Studio Operations & Department Telemetry
             </h2>
-            <p className="text-xs text-muted-foreground mt-0.5">
-              Live status pipelines across Editing, Media, Video, and Outreach
-            </p>
           </div>
 
           <div className="flex items-center gap-2">
@@ -365,9 +358,6 @@ export default function DashboardPage() {
                   <Users className="h-4 w-4 text-primary" />
                   <span>Team Member Workload & Due Task Oversight</span>
                 </h3>
-                <p className="text-[11px] text-muted-foreground mt-0.5">
-                  Real-time visibility into personnel assignments, in-progress tasks, and deadline obligations.
-                </p>
               </div>
               <Link
                 href="/tasks-oversight"
@@ -455,9 +445,6 @@ export default function DashboardPage() {
                 <CheckCircle2 className="h-4 w-4 text-emerald-500" />
                 <span>Recently Finished Assignments</span>
               </h3>
-              <p className="text-[11px] text-muted-foreground mt-0.5">
-                Verified deliveries and published literary work
-              </p>
             </div>
             <div className="flex items-center gap-1.5 px-3 py-1 rounded-xl bg-muted/60 text-xs font-semibold text-muted-foreground">
               <Filter className="h-3 w-3" />
@@ -600,16 +587,14 @@ export default function DashboardPage() {
                 <div className="p-6 text-center text-xs text-muted-foreground rounded-2xl bg-muted/20 space-y-1.5">
                   <CheckCircle2 className="h-6 w-6 text-emerald-500 mx-auto" />
                   <div className="font-semibold text-foreground">All parameters complete</div>
-                  <p className="text-[11px] text-muted-foreground">Every task has deadline, link, assignee & description.</p>
                 </div>
               ) : (
                 incompleteParamTasks.slice(0, 5).map((task) => {
                   const dept = departments.find((d) => d.id === task.department_id);
                   const missingFields = ([
                     !task.deadline && 'Deadline',
-                    !task.profile_link && 'Profile Link',
+                    dept?.slug === 'editing' && !task.profile_link && 'Profile Link',
                     !task.assigned_to && 'Assignee',
-                    (!task.description || !task.description.trim()) && 'Description',
                   ].filter(Boolean) as string[]);
 
                   return (

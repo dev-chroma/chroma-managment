@@ -145,9 +145,6 @@ export default function MeetingsPage() {
             <Calendar className="h-6 w-6 text-primary" />
             <span>Editorial & Department Meetings</span>
           </h1>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            Coordinate weekly reviews, editorial board discussions, and creative syncs.
-          </p>
         </div>
 
         {canSchedule && (

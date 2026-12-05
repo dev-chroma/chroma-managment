@@ -216,9 +216,6 @@ export default function MemberProfilePage() {
                   Protected
                 </span>
               </div>
-              <p className="text-[11px] text-muted-foreground mt-0.5">
-                Passwords are confidential and masked by default. Click the toggle to view credentials.
-              </p>
             </div>
           </div>
 

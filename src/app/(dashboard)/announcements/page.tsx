@@ -195,9 +195,6 @@ export default function AnnouncementsPage() {
             <Megaphone className="h-6 w-6 text-primary" />
             <span>Workspace Announcements & Memos</span>
           </h1>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            Executive notices, literary release updates, and workspace-cleared acknowledgments.
-          </p>
         </div>
 
         {isPrivileged && (

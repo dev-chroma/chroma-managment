@@ -151,7 +151,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                   password: existing?.password || 'member@123',
                 });
               });
-              return Array.from(map.values());
+              const merged = Array.from(map.values());
+              // Also reconcile currentUser session ID with live Supabase profile so FK constraints always match
+              if (typeof window !== 'undefined') {
+                try {
+                  const savedRaw = localStorage.getItem(STORAGE_KEY_USER);
+                  if (savedRaw) {
+                    const saved = JSON.parse(savedRaw);
+                    const liveMatch = merged.find((acc) => acc.email.toLowerCase() === String(saved?.email || '').toLowerCase());
+                    if (liveMatch) {
+                      const { password: _, ...safeLive } = liveMatch;
+                      setCurrentUser(safeLive);
+                      localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(safeLive));
+                    }
+                  }
+                } catch {}
+              }
+              return merged;
             });
           }
         });
@@ -192,7 +208,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // Verify password
     const expectedPassword = account.password || 'admin@123';
     if (pass !== expectedPassword) {
-      return { error: 'Incorrect password. Default owner password is admin@123' };
+      return { error: 'Incorrect password. Please try again.' };
     }
 
     const { password: _, ...safeUser } = account;
@@ -273,24 +289,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       localStorage.setItem(STORAGE_KEY_ACCOUNTS, JSON.stringify(updated));
     }
 
-    // Sync to Supabase if configured
+    // Sync to Supabase if configured (await so profile exists before tasks reference it)
     if (isSupabaseConfigured()) {
       const supabase = createClient();
       if (supabase) {
-        supabase.from('profiles').insert([{
+        const { error: profInsertErr } = await supabase.from('profiles').upsert([{
           id: newAccount.id,
           email: newAccount.email,
           full_name: newAccount.full_name,
           avatar_url: newAccount.avatar_url,
           system_role: newAccount.system_role,
-        }]).then();
+        }], { onConflict: 'email' });
+        if (profInsertErr) {
+          console.error('Supabase profile sync error:', profInsertErr);
+        }
 
         if (effectiveDeptId) {
-          supabase.from('department_members').insert([{
+          const { error: deptMemErr } = await supabase.from('department_members').upsert([{
             department_id: effectiveDeptId,
             user_id: newAccount.id,
             role: effectiveRole === 'admin' ? 'admin' : 'member',
-          }]).then();
+          }], { onConflict: 'department_id,user_id' });
+          if (deptMemErr) {
+            console.error('Supabase department_members sync error:', deptMemErr);
+          }
         }
       }
     }

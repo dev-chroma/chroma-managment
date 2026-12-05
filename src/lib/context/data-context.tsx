@@ -320,18 +320,28 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           const parsed = JSON.parse(stored);
           if (parsed && typeof parsed === 'object') {
             if (
-              parsed.apps_script_url &&
-              parsed.apps_script_url.includes('AKfycbzFLHRck8uno6AyP9EKg7ej_8un_tZz22_lh0I1IFD0a76ubiPV1XrMYsqbyfefxCpj')
+              !parsed.apps_script_url ||
+              parsed.apps_script_url.includes('AKfycbzFLHRck8uno6AyP9EKg7ej_8un_tZz22_lh0I1IFD0a76ubiPV1XrMYsqbyfefxCpj') ||
+              parsed.apps_script_url.includes('AKfycbzgK9hQUjKqtQaEd6mV901X19iF1d0i78NgVQHYsPjWMMImucl-I_Ts3m233N6gOGVY')
             ) {
               parsed.apps_script_url = INITIAL_FINANCE_SHEET_CONFIG.apps_script_url;
             }
-            return {
+            if (
+              !parsed.google_sheet_url ||
+              parsed.google_sheet_url.includes('1YtLXElTsedWX3kFPqoE4iJn84ige3-U1ftojhmfcxxM')
+            ) {
+              parsed.google_sheet_url = INITIAL_FINANCE_SHEET_CONFIG.google_sheet_url;
+              parsed.google_sheet_csv_url = INITIAL_FINANCE_SHEET_CONFIG.google_sheet_csv_url;
+            }
+            const migratedConfig = {
               ...INITIAL_FINANCE_SHEET_CONFIG,
               ...parsed,
               ledger_sheet_name: parsed.ledger_sheet_name || 'Income & Expense',
               ss1_sheet_name: parsed.ss1_sheet_name || 'SS1 (250)',
               ss2_sheet_name: parsed.ss2_sheet_name || 'SS2 (250)',
             };
+            localStorage.setItem('chromadiaries_sheet_config', JSON.stringify(migratedConfig));
+            return migratedConfig;
           }
         } catch {}
       }

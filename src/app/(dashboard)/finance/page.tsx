@@ -46,7 +46,7 @@ import { cn } from '@/lib/utils';
 import { format } from 'date-fns';
 import { TwoStepDeleteModal } from '@/components/common/two-step-delete-modal';
 
-const FALLBACK_SHEET_URL = 'https://docs.google.com/spreadsheets/d/1YtLXElTsedWX3kFPqoE4iJn84ige3-U1ftojhmfcxxM/edit?gid=0#gid=0';
+const FALLBACK_SHEET_URL = 'https://docs.google.com/spreadsheets/d/1564XeP3YF0o7KzM26-QQjamjNal19tL-hl_nSFv0p9M/edit?pli=1&gid=1406636620#gid=1406636620';
 
 const APPS_SCRIPT_CODE = `// ChromaDiaries Financial Multi-Tab Sync Script
 // Supports: "Income & Expense" (Ledger Book), "SS1 (250)", and "SS2 (250)"

@@ -317,9 +317,9 @@ export const INITIAL_STUDENT_DONATIONS: StudentDonation[] = [
 export const INITIAL_TODOS: WorkspaceTodo[] = [];
 
 export const INITIAL_FINANCE_SHEET_CONFIG: FinanceSheetConfig = {
-  google_sheet_url: 'https://docs.google.com/spreadsheets/d/1YtLXElTsedWX3kFPqoE4iJn84ige3-U1ftojhmfcxxM/edit?gid=0#gid=0',
-  google_sheet_csv_url: 'https://docs.google.com/spreadsheets/d/1YtLXElTsedWX3kFPqoE4iJn84ige3-U1ftojhmfcxxM/export?format=csv',
-  apps_script_url: 'https://script.google.com/macros/s/AKfycbzgK9hQUjKqtQaEd6mV901X19iF1d0i78NgVQHYsPjWMMImucl-I_Ts3m233N6gOGVY/exec',
+  google_sheet_url: 'https://docs.google.com/spreadsheets/d/1564XeP3YF0o7KzM26-QQjamjNal19tL-hl_nSFv0p9M/edit?pli=1&gid=1406636620#gid=1406636620',
+  google_sheet_csv_url: 'https://docs.google.com/spreadsheets/d/1564XeP3YF0o7KzM26-QQjamjNal19tL-hl_nSFv0p9M/export?format=csv',
+  apps_script_url: 'https://script.google.com/macros/s/AKfycbwxaCy4L62S5NcoiuU3S2K260P0qT5gsdDeiNYrYRFsgSuHzATdF2H4feF7QJmQWfHh/exec',
   ledger_sheet_name: 'Income & Expense',
   ss1_sheet_name: 'SS1 (250)',
   ss2_sheet_name: 'SS2 (250)',

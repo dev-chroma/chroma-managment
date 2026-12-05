@@ -7,8 +7,8 @@ const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://jvylhtbypl
 const SUPABASE_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'sb_publishable_Q4fHWUSyInCkrEMbqGlQDg_7kVRD-hB';
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 
-const DEFAULT_WEBHOOK_URL = 'https://script.google.com/macros/s/AKfycbzgK9hQUjKqtQaEd6mV901X19iF1d0i78NgVQHYsPjWMMImucl-I_Ts3m233N6gOGVY/exec';
-const DEFAULT_SHEET_URL = 'https://docs.google.com/spreadsheets/d/1YtLXElTsedWX3kFPqoE4iJn84ige3-U1ftojhmfcxxM/edit?gid=0#gid=0';
+const DEFAULT_WEBHOOK_URL = 'https://script.google.com/macros/s/AKfycbwxaCy4L62S5NcoiuU3S2K260P0qT5gsdDeiNYrYRFsgSuHzATdF2H4feF7QJmQWfHh/exec';
+const DEFAULT_SHEET_URL = 'https://docs.google.com/spreadsheets/d/1564XeP3YF0o7KzM26-QQjamjNal19tL-hl_nSFv0p9M/edit?pli=1&gid=1406636620#gid=1406636620';
 
 const DEFAULT_LEDGER_TAB = 'Income & Expense';
 const DEFAULT_SS1_TAB = 'SS1 (250)';
@@ -32,9 +32,15 @@ function formatSheetDate(val: any, fallbackDate?: string): string {
   const str = String(val).trim();
   if (str.includes('T') && !isNaN(Date.parse(str))) {
     const d = new Date(str);
-    const day = String(d.getDate()).padStart(2, '0');
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const year = d.getFullYear();
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Kolkata',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+    }).formatToParts(d);
+    const day = parts.find((p) => p.type === 'day')?.value || '01';
+    const month = parts.find((p) => p.type === 'month')?.value || '01';
+    const year = parts.find((p) => p.type === 'year')?.value || '2026';
     return `${day}-${month}-${year}`;
   }
   return str;
@@ -162,9 +168,16 @@ function parseStudents2DArray(rawData: any[][], sheetKey: 'SS1' | 'SS2') {
     const admission_no = String(adRaw).trim();
 
     // Skip empty rows or bottom Total/Summary rows
+    const noStrLower = String(rowMap['no'] ?? rowMap['sno'] ?? '').trim().toLowerCase();
     const nameLower = student_name.toLowerCase();
     if (!student_name && !admission_no) return;
-    if (nameLower === 'total' || nameLower === 'grand total' || nameLower === 'summary' || admission_no.toLowerCase() === 'total') return;
+    if (
+      noStrLower.includes('total') ||
+      nameLower === 'total' ||
+      nameLower === 'grand total' ||
+      nameLower === 'summary' ||
+      admission_no.toLowerCase() === 'total'
+    ) return;
 
     const noRaw = rowMap['no'] ?? rowMap['sno'] ?? rowMap['serial'] ?? idx + 1;
     const serial_no = parseInt(String(noRaw), 10) || parsed.length + 1;

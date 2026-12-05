@@ -73,10 +73,10 @@ export function TaskCreateModal({
     setSubmitError(null);
     try {
       const custom_fields: Record<string, any> = {};
-      if (department.slug === 'media') custom_fields.dimensions = customField1;
-      if (department.slug === 'video') custom_fields.footage_url = customField1;
-      if (department.slug === 'outreach') custom_fields.contact_info = customField1;
-      if (department.slug === 'programe') custom_fields.event_venue = customField1;
+      if (department.slug === 'media') custom_fields.file_link = customField1.trim();
+      if (department.slug === 'video') custom_fields.footage_url = customField1.trim();
+      if (department.slug === 'outreach') custom_fields.contact_info = customField1.trim();
+      if (department.slug === 'programe') custom_fields.event_venue = customField1.trim();
 
       await createTask({
         department_id: department.id,
@@ -208,12 +208,12 @@ export function TaskCreateModal({
 
           {department.slug === 'media' && (
             <div>
-              <label className="block font-semibold text-foreground mb-1">Asset Dimensions / Resolution</label>
+              <label className="block font-semibold text-foreground mb-1">File Link</label>
               <input
-                type="text"
+                type="url"
                 value={customField1}
                 onChange={(e) => setCustomField1(e.target.value)}
-                placeholder="e.g. 1080x1350px (Instagram) or 300DPI Print"
+                placeholder="https://drive.google.com/..."
                 className="w-full bg-background border border-border rounded-lg px-3 py-2 text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
               />
             </div>

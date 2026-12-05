@@ -46,15 +46,73 @@ import { cn } from '@/lib/utils';
 import { format } from 'date-fns';
 import { TwoStepDeleteModal } from '@/components/common/two-step-delete-modal';
 
-const CONNECTED_SHEET_URL = 'https://docs.google.com/spreadsheets/d/1YtLXElTsedWX3kFPqoE4iJn84ige3-U1ftojhmfcxxM/edit?gid=0#gid=0';
+const FALLBACK_SHEET_URL = 'https://docs.google.com/spreadsheets/d/1YtLXElTsedWX3kFPqoE4iJn84ige3-U1ftojhmfcxxM/edit?gid=0#gid=0';
 
-const APPS_SCRIPT_CODE = `function doGet(e) {
-  var sheetName = (e && e.parameter && e.parameter.sheet) ? e.parameter.sheet : 'Main';
+const APPS_SCRIPT_CODE = `// ChromaDiaries Financial Multi-Tab Sync Script
+// Supports: "Income & Expense" (Ledger Book), "SS1 (250)", and "SS2 (250)"
+// Automatically ignores other workbook tabs (e.g. Party Fund, Sheet5).
+
+function resolveSheet(ss, requested) {
+  var name = String(requested || '').trim();
+  if (name) {
+    var exact = ss.getSheetByName(name);
+    if (exact) return exact;
+  }
+  var lower = name.toLowerCase();
+  if (lower === 'ss1' || lower === 'ss1 (250)') {
+    return ss.getSheetByName('SS1 (250)') || ss.getSheetByName('SS1');
+  }
+  if (lower === 'ss2' || lower === 'ss2 (250)') {
+    return ss.getSheetByName('SS2 (250)') || ss.getSheetByName('SS2');
+  }
+  return (
+    ss.getSheetByName('Income & Expense') ||
+    ss.getSheetByName('Income and Expense') ||
+    ss.getSheetByName('Main') ||
+    ss.getActiveSheet()
+  );
+}
+
+function doGet(e) {
+  var reqSheet = (e && e.parameter && e.parameter.sheet) ? e.parameter.sheet : 'Income & Expense';
   var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sheet = ss.getSheetByName(sheetName) || ss.getActiveSheet();
+  var sheet = resolveSheet(ss, reqSheet);
+  if (!sheet) {
+    return ContentService.createTextOutput(JSON.stringify({ success: false, error: 'Sheet not found: ' + reqSheet }))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
   var data = sheet.getDataRange().getValues();
   return ContentService.createTextOutput(JSON.stringify(data))
     .setMimeType(ContentService.MimeType.JSON);
+}
+
+function upsertStudentRow(sheet, student) {
+  var data = sheet.getDataRange().getValues();
+  var adNo = String(student.admission_no || student.adNo || '').trim();
+  var name = String(student.student_name || student.name || '').trim();
+  var amount = Number(student.pledged_amount !== undefined ? student.pledged_amount : student.amount || 250);
+  var paid = Number(student.collected_amount !== undefined ? student.collected_amount : student.paid || 0);
+  var balance = Math.max(0, amount - paid);
+
+  var foundRow = -1;
+  for (var i = 1; i < data.length; i++) {
+    if (adNo && String(data[i][1]).trim() === adNo) {
+      foundRow = i + 1;
+      break;
+    }
+  }
+
+  if (foundRow > 0) {
+    sheet.getRange(foundRow, 3).setValue(name);
+    sheet.getRange(foundRow, 4).setValue(amount);
+    sheet.getRange(foundRow, 5).setValue(paid > 0 ? paid : '');
+    sheet.getRange(foundRow, 6).setValue(balance);
+    return foundRow;
+  } else {
+    var nextNo = Math.max(1, data.length);
+    sheet.appendRow([student.serial_no || nextNo, adNo, name, amount, paid > 0 ? paid : '', balance]);
+    return data.length + 1;
+  }
 }
 
 function doPost(e) {
@@ -63,54 +121,53 @@ function doPost(e) {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
 
     if (body.action === 'push_student') {
-      var sheetName = body.sheet || (body.student && body.student.sheet_name) || 'SS1';
-      var sheet = ss.getSheetByName(sheetName);
-      if (!sheet) {
-        return ContentService.createTextOutput(JSON.stringify({ success: false, error: 'Sheet tab ' + sheetName + ' not found' })).setMimeType(ContentService.MimeType.JSON);
+      var targetSheet = resolveSheet(ss, body.sheet || body.sheetKey || (body.student && body.student.sheet_name) || 'SS1 (250)');
+      if (!targetSheet) {
+        return ContentService.createTextOutput(JSON.stringify({ success: false, error: 'Donation tab not found' }))
+          .setMimeType(ContentService.MimeType.JSON);
       }
-      var data = sheet.getDataRange().getValues();
-      var adNo = String(body.adNo || (body.student && body.student.admission_no) || '').trim();
-      var foundRow = -1;
+      var rowNum = upsertStudentRow(targetSheet, body.student || body);
+      return ContentService.createTextOutput(JSON.stringify({ success: true, updatedRow: rowNum, sheet: targetSheet.getName() }))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
 
-      for (var i = 1; i < data.length; i++) {
-        if (String(data[i][1]).trim() === adNo) { // Column B: Ad.No
-          foundRow = i + 1;
-          break;
-        }
+    if (body.action === 'sync_student_donations' || body.action === 'sync_all_students') {
+      var targetSheet = resolveSheet(ss, body.sheet || body.sheetKey || 'SS1 (250)');
+      if (!targetSheet) {
+        return ContentService.createTextOutput(JSON.stringify({ success: false, error: 'Donation tab not found' }))
+          .setMimeType(ContentService.MimeType.JSON);
       }
-
-      var student = body.student || {};
-      var paid = Number(body.paid !== undefined ? body.paid : student.collected_amount || 0);
-      var amount = Number(body.amount !== undefined ? body.amount : student.pledged_amount || 250);
-      var balance = amount - paid;
-      var status = String(body.status || student.addition_status || 'Added');
-
-      if (foundRow > 0) {
-        sheet.getRange(foundRow, 4).setValue(amount); // Column D: Amount
-        sheet.getRange(foundRow, 5).setValue(paid);   // Column E: Paid
-        sheet.getRange(foundRow, 6).setValue(balance);// Column F: Balance
-        sheet.getRange(foundRow, 7).setValue(status); // Column G: Status
-        return ContentService.createTextOutput(JSON.stringify({ success: true, updatedRow: foundRow, sheet: sheetName })).setMimeType(ContentService.MimeType.JSON);
-      } else {
-        var nextNo = data.length;
-        sheet.appendRow([nextNo, adNo, student.student_name || '', amount, paid, balance, status]);
-        return ContentService.createTextOutput(JSON.stringify({ success: true, appended: true, sheet: sheetName })).setMimeType(ContentService.MimeType.JSON);
-      }
+      var students = Array.isArray(body.students) ? body.students : [];
+      students.forEach(function(st) {
+        upsertStudentRow(targetSheet, st);
+      });
+      return ContentService.createTextOutput(JSON.stringify({ success: true, count: students.length, sheet: targetSheet.getName() }))
+        .setMimeType(ContentService.MimeType.JSON);
     }
 
     if (body.action === 'push' || body.action === 'sync_all') {
-      var sheet = ss.getSheetByName('Main') || ss.getActiveSheet();
+      var ledgerSheet = resolveSheet(ss, body.sheet || 'Income & Expense');
       if (body.rows && Array.isArray(body.rows)) {
         body.rows.forEach(function(row) {
-          sheet.appendRow([row.serial_no || '', row.date || '', row.item || '', row.credit || '', row.debit || '', row.remark || '']);
+          ledgerSheet.appendRow([
+            row.serial_no || '',
+            row.date || '',
+            row.item || '',
+            row.credit || '',
+            row.debit || '',
+            row.remark || ''
+          ]);
         });
       }
-      return ContentService.createTextOutput(JSON.stringify({ success: true })).setMimeType(ContentService.MimeType.JSON);
+      return ContentService.createTextOutput(JSON.stringify({ success: true, sheet: ledgerSheet.getName() }))
+        .setMimeType(ContentService.MimeType.JSON);
     }
 
-    return ContentService.createTextOutput(JSON.stringify({ success: true, message: 'Received' })).setMimeType(ContentService.MimeType.JSON);
+    return ContentService.createTextOutput(JSON.stringify({ success: true, message: 'Received' }))
+      .setMimeType(ContentService.MimeType.JSON);
   } catch (err) {
-    return ContentService.createTextOutput(JSON.stringify({ success: false, error: err.toString() })).setMimeType(ContentService.MimeType.JSON);
+    return ContentService.createTextOutput(JSON.stringify({ success: false, error: err.toString() }))
+      .setMimeType(ContentService.MimeType.JSON);
   }
 }`;
 
@@ -119,6 +176,8 @@ export default function FinancialWorkspacePage() {
     ledgerEntries,
     studentDonations,
     moneyHoldings,
+    sheetConfig,
+    updateSheetConfig,
     addLedgerEntry,
     updateLedgerEntry,
     deleteLedgerEntry,
@@ -131,6 +190,18 @@ export default function FinancialWorkspacePage() {
     syncFromGoogleSheet,
     syncStudentDonationsFromSheet,
   } = useData();
+
+  const connectedSheetUrl = sheetConfig.google_sheet_url || FALLBACK_SHEET_URL;
+  const ledgerTabName = sheetConfig.ledger_sheet_name || 'Income & Expense';
+  const ss1TabName = sheetConfig.ss1_sheet_name || 'SS1 (250)';
+  const ss2TabName = sheetConfig.ss2_sheet_name || 'SS2 (250)';
+
+  const [cfgSheetUrl, setCfgSheetUrl] = useState(sheetConfig.google_sheet_url || '');
+  const [cfgWebhookUrl, setCfgWebhookUrl] = useState(sheetConfig.apps_script_url || '');
+  const [cfgLedgerTab, setCfgLedgerTab] = useState(ledgerTabName);
+  const [cfgSs1Tab, setCfgSs1Tab] = useState(ss1TabName);
+  const [cfgSs2Tab, setCfgSs2Tab] = useState(ss2TabName);
+  const [cfgSavedMsg, setCfgSavedMsg] = useState<string | null>(null);
 
   const { role, user } = useAuth();
 
@@ -173,13 +244,14 @@ export default function FinancialWorkspacePage() {
   const [isSyncingDonations, setIsSyncingDonations] = useState<string | null>(null);
   const [syncFeedback, setSyncFeedback] = useState<string | null>(null);
 
-  const handleSyncDonationSheet = async (sheet: 'SS1' | 'SS2') => {
+  const handleSyncDonationSheet = async (sheet: 'SS1' | 'SS2' | 'ALL') => {
     setIsSyncingDonations(sheet);
     setSyncFeedback(null);
     try {
       const res = await syncStudentDonationsFromSheet(sheet);
       if (res.success) {
-        setSyncFeedback(`Successfully synced ${res.count} student records from ${sheet}!`);
+        const label = sheet === 'ALL' ? `${ss1TabName} & ${ss2TabName}` : sheet === 'SS2' ? ss2TabName : ss1TabName;
+        setSyncFeedback(`Successfully synced ${res.count} student records from ${label}!`);
       } else {
         setSyncFeedback(res.error || `Failed to sync ${sheet}.`);
       }
@@ -187,35 +259,49 @@ export default function FinancialWorkspacePage() {
       setSyncFeedback(err?.message || `Error syncing ${sheet}.`);
     } finally {
       setIsSyncingDonations(null);
-      setTimeout(() => setSyncFeedback(null), 5000);
+      setTimeout(() => setSyncFeedback(null), 6000);
     }
   };
 
-  const handlePushDonationsToSheet = async (sheet: 'SS1' | 'SS2') => {
+  const handlePushDonationsToSheet = async (sheet: 'SS1' | 'SS2' | 'ALL') => {
     setIsSyncingDonations(`push_${sheet}`);
     setSyncFeedback(null);
+    const sheetsToPush: Array<'SS1' | 'SS2'> = sheet === 'ALL' ? ['SS1', 'SS2'] : [sheet];
+    let pushedCount = 0;
+    const errs: string[] = [];
+
     try {
-      const targetStudents = studentDonations.filter((d) => d.sheet_name === sheet);
-      const res = await fetch('/api/finance/sync-sheet', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'sync_student_donations',
-          sheet,
-          students: targetStudents,
-        }),
-      });
-      const data = await res.json();
-      if (data.success) {
-        setSyncFeedback(`Successfully pushed ${targetStudents.length} records to Google Sheet tab ${sheet}!`);
+      for (const s of sheetsToPush) {
+        const targetStudents = studentDonations.filter((d) => d.sheet_name === s);
+        const res = await fetch('/api/finance/sync-sheet', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'sync_student_donations',
+            sheet: s,
+            webhookUrl: sheetConfig.apps_script_url || '',
+            ss1SheetName: ss1TabName,
+            ss2SheetName: ss2TabName,
+            students: targetStudents,
+          }),
+        });
+        const data = await res.json();
+        if (data.success) {
+          pushedCount += targetStudents.length;
+        } else {
+          errs.push(data.error || `Failed to push ${s}.`);
+        }
+      }
+      if (pushedCount > 0 && errs.length === 0) {
+        setSyncFeedback(`Successfully pushed ${pushedCount} records to Google Sheet!`);
       } else {
-        setSyncFeedback(data.error || 'Failed to push to Google Sheet.');
+        setSyncFeedback(errs.join(' | ') || 'Failed to push to Google Sheet.');
       }
     } catch (err: any) {
       setSyncFeedback(err?.message || 'Error pushing to sheet.');
     } finally {
       setIsSyncingDonations(null);
-      setTimeout(() => setSyncFeedback(null), 5000);
+      setTimeout(() => setSyncFeedback(null), 6000);
     }
   };
 
@@ -325,6 +411,9 @@ export default function FinancialWorkspacePage() {
     totalCollected,
     totalRemainingDue,
     collectionRate,
+    fullyPaidCount,
+    partialCount,
+    unpaidCount,
     addedCount,
     addedAmount,
     notAddedCount,
@@ -332,20 +421,31 @@ export default function FinancialWorkspacePage() {
   } = useMemo(() => {
     let pledged = 0;
     let collected = 0;
+    let paidC = 0;
+    let partialC = 0;
+    let unpaidC = 0;
     let addedC = 0;
     let addedA = 0;
     let notAddedC = 0;
     let notAddedA = 0;
 
     activeDonationsList.forEach((d) => {
-      pledged += d.pledged_amount || 0;
-      collected += d.collected_amount || 0;
-      if (d.addition_status === 'Not Added') {
-        notAddedC++;
-        notAddedA += d.collected_amount || 0; // Calculates actual paid amount (e.g. ₹200 for Muhammed Jalal .AT)
-      } else {
-        addedC++;
-        addedA += d.collected_amount || 0; // Calculates actual collected paid amount
+      const amt = Number(d.pledged_amount) || 250;
+      const paid = Math.max(0, Number(d.collected_amount) || 0);
+      pledged += amt;
+      collected += paid;
+      if (paid >= amt) paidC++;
+      else if (paid > 0) partialC++;
+      else unpaidC++;
+
+      if (paid > 0) {
+        if (d.addition_status === 'Not Added') {
+          notAddedC++;
+          notAddedA += paid;
+        } else {
+          addedC++;
+          addedA += paid;
+        }
       }
     });
 
@@ -357,6 +457,9 @@ export default function FinancialWorkspacePage() {
       totalCollected: collected,
       totalRemainingDue: due,
       collectionRate: rate,
+      fullyPaidCount: paidC,
+      partialCount: partialC,
+      unpaidCount: unpaidC,
       addedCount: addedC,
       addedAmount: addedA,
       notAddedCount: notAddedC,
@@ -453,7 +556,7 @@ export default function FinancialWorkspacePage() {
         <div className="flex items-center gap-2 self-start md:self-auto flex-wrap">
           {/* Live Google Sheet Pill (Opens user's sheet directly in new tab) */}
           <a
-            href={CONNECTED_SHEET_URL}
+            href={connectedSheetUrl}
             target="_blank"
             rel="noopener noreferrer"
             className="flex items-center gap-2 px-3.5 py-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-bold hover:bg-emerald-500/20 transition-all cursor-pointer shadow-xs"
@@ -470,7 +573,7 @@ export default function FinancialWorkspacePage() {
               onClick={handleTriggerSync}
               disabled={isSyncing}
               className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-border bg-card hover:bg-muted text-foreground text-xs font-semibold transition-all cursor-pointer disabled:opacity-50"
-              title="Pull latest rows from Google Sheets"
+              title={`Pull latest rows from ${ledgerTabName}`}
             >
               <RefreshCw className={cn('h-3.5 w-3.5 text-primary', isSyncing && 'animate-spin')} />
               <span>{isSyncing ? 'Syncing...' : 'Sync Sheet'}</span>
@@ -479,12 +582,20 @@ export default function FinancialWorkspacePage() {
 
           {isFinancialController && (
             <button
-              onClick={() => setIsScriptModalOpen(true)}
+              onClick={() => {
+                setCfgSheetUrl(sheetConfig.google_sheet_url || '');
+                setCfgWebhookUrl(sheetConfig.apps_script_url || '');
+                setCfgLedgerTab(ledgerTabName);
+                setCfgSs1Tab(ss1TabName);
+                setCfgSs2Tab(ss2TabName);
+                setCfgSavedMsg(null);
+                setIsScriptModalOpen(true);
+              }}
               className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-blue-500/30 bg-blue-500/10 hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 text-xs font-semibold transition-all cursor-pointer"
-              title="View Google Apps Script Code for Multi-Tab Sync (Main, SS1, SS2)"
+              title="Change linked Google Sheet URL, Tab Names, and Apps Script Code"
             >
               <Code className="h-3.5 w-3.5" />
-              <span>Apps Script Code</span>
+              <span>Link Sheet / Script</span>
             </button>
           )}
 
@@ -1193,9 +1304,9 @@ export default function FinancialWorkspacePage() {
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs font-semibold">
                 <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-                <span>Sheet Connected: SS1 & SS2</span>
+                <span>{ss1TabName} &amp; {ss2TabName}</span>
                 <a
-                  href={CONNECTED_SHEET_URL}
+                  href={connectedSheetUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="hover:underline text-[11px] flex items-center gap-0.5 ml-1 text-emerald-600 dark:text-emerald-400"
@@ -1209,21 +1320,25 @@ export default function FinancialWorkspacePage() {
                 <>
                   <button
                     type="button"
-                    onClick={() => handleSyncDonationSheet(donationSheetTab === 'SS2' ? 'SS2' : 'SS1')}
+                    onClick={() => handleSyncDonationSheet(donationSheetTab === 'all' ? 'ALL' : donationSheetTab)}
                     disabled={Boolean(isSyncingDonations)}
                     className="px-3 py-1.5 rounded-xl border border-primary/30 bg-primary/10 hover:bg-primary/20 text-primary text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-2xs transition-all disabled:opacity-50"
-                    title={`Pull latest live data from Google Sheet ${donationSheetTab === 'SS2' ? 'SS2' : 'SS1'}`}
+                    title="Pull latest live donation records from Google Sheet"
                   >
                     <RefreshCw className={cn('h-3.5 w-3.5', isSyncingDonations && 'animate-spin')} />
-                    <span>Sync {donationSheetTab === 'SS2' ? 'SS2' : 'SS1'} from Sheet</span>
+                    <span>
+                      {donationSheetTab === 'all'
+                        ? 'Sync SS1 & SS2'
+                        : `Sync ${donationSheetTab === 'SS2' ? ss2TabName : ss1TabName}`}
+                    </span>
                   </button>
 
                   <button
                     type="button"
-                    onClick={() => handlePushDonationsToSheet(donationSheetTab === 'SS2' ? 'SS2' : 'SS1')}
+                    onClick={() => handlePushDonationsToSheet(donationSheetTab === 'all' ? 'ALL' : donationSheetTab)}
                     disabled={Boolean(isSyncingDonations)}
                     className="px-3 py-1.5 rounded-xl border border-border bg-card hover:bg-muted text-foreground text-xs font-semibold flex items-center gap-1.5 cursor-pointer shadow-2xs transition-all disabled:opacity-50"
-                    title={`Push local records to Google Sheet ${donationSheetTab === 'SS2' ? 'SS2' : 'SS1'}`}
+                    title="Push local donation records to Google Sheet"
                   >
                     <Download className="h-3.5 w-3.5 rotate-180" />
                     <span>Push to Sheet</span>
@@ -1278,7 +1393,9 @@ export default function FinancialWorkspacePage() {
               <div className="text-2xl font-black text-emerald-600 dark:text-emerald-400">
                 ₹{totalCollected.toLocaleString('en-IN')}
               </div>
-              <span className="text-[10px] text-muted-foreground">Collected & cleared</span>
+              <span className="text-[10px] text-muted-foreground">
+                {fullyPaidCount} Full · {partialCount} Partial · {unpaidCount} Unpaid
+              </span>
             </div>
 
             <div className="p-4 rounded-3xl bg-card border border-border space-y-1 shadow-2xs">
@@ -2043,8 +2160,9 @@ export default function FinancialWorkspacePage() {
                 const sheet_name = (form.elements.namedItem('sheet_name') as HTMLSelectElement).value;
                 const admission_no = (form.elements.namedItem('admission_no') as HTMLInputElement).value;
                 const student_name = (form.elements.namedItem('student_name') as HTMLInputElement).value;
-                const pledged_amount = parseFloat((form.elements.namedItem('pledged_amount') as HTMLInputElement).value) || 250;
-                const collected_amount = parseFloat((form.elements.namedItem('collected_amount') as HTMLInputElement).value) || 0;
+                const pledged_amount = Math.max(1, parseFloat((form.elements.namedItem('pledged_amount') as HTMLInputElement).value) || 250);
+                const collected_amount = Math.max(0, parseFloat((form.elements.namedItem('collected_amount') as HTMLInputElement).value) || 0);
+                const balance = Math.max(0, pledged_amount - collected_amount);
                 const addition_status = (form.elements.namedItem('addition_status') as HTMLSelectElement).value as any;
 
                 const status: 'paid' | 'partial' | 'pending' =
@@ -2057,8 +2175,11 @@ export default function FinancialWorkspacePage() {
                     student_name,
                     pledged_amount,
                     collected_amount,
+                    balance,
                     addition_status,
                     status,
+                    receipt_no: collected_amount > 0 ? (editingDonation.receipt_no || `REC-${sheet_name}-${admission_no}`) : null,
+                    payment_mode: collected_amount > 0 ? (editingDonation.payment_mode || 'Cash') : undefined,
                   });
                 } else {
                   await addStudentDonation({
@@ -2069,10 +2190,11 @@ export default function FinancialWorkspacePage() {
                     batch_or_class: `${sheet_name} Batch`,
                     pledged_amount,
                     collected_amount,
+                    balance,
                     addition_status,
                     status,
                     date: format(new Date(), 'dd-MM-yyyy'),
-                    receipt_no: `REC-${sheet_name}-${admission_no}`,
+                    receipt_no: collected_amount > 0 ? `REC-${sheet_name}-${admission_no}` : null,
                     payment_mode: collected_amount > 0 ? 'Cash' : undefined,
                   });
                 }
@@ -2369,44 +2491,128 @@ export default function FinancialWorkspacePage() {
           </div>
         </div>
       )}
-      {/* Google Apps Script Code Modal */}
+      {/* Google Sheet Linking & Apps Script Code Modal */}
       {isScriptModalOpen && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
-          <div className="bg-card border border-border rounded-3xl max-w-2xl w-full p-6 space-y-4 animate-in fade-in zoom-in-95 max-h-[90vh] flex flex-col">
+          <div className="bg-card border border-border rounded-3xl max-w-2xl w-full p-6 space-y-4 animate-in fade-in zoom-in-95 max-h-[92vh] flex flex-col overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-border">
               <div className="flex items-center gap-2">
-                <Code className="h-5 w-5 text-primary" />
-                <h3 className="font-bold text-base text-foreground">Google Apps Script Deployment Code</h3>
+                <FileSpreadsheet className="h-5 w-5 text-emerald-500" />
+                <h3 className="font-bold text-base text-foreground">Link Google Sheet &amp; Apps Script</h3>
               </div>
               <button
                 onClick={() => setIsScriptModalOpen(false)}
-                className="text-muted-foreground hover:text-foreground p-1 rounded-lg"
+                className="text-muted-foreground hover:text-foreground p-1 rounded-lg cursor-pointer"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
+            {/* Editable Sheet Connection Form */}
+            <div className="space-y-3 text-xs bg-muted/30 p-4 rounded-2xl border border-border">
+              <div className="space-y-1">
+                <label className="font-bold text-foreground block">Google Sheet URL *</label>
+                <input
+                  type="url"
+                  value={cfgSheetUrl}
+                  onChange={(e) => setCfgSheetUrl(e.target.value)}
+                  placeholder="https://docs.google.com/spreadsheets/d/YOUR_SHEET_ID/edit"
+                  className="w-full bg-background border border-border rounded-xl px-3 py-2 text-foreground font-mono text-[11px] focus:outline-none focus:ring-1 focus:ring-primary"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="font-bold text-foreground block">Apps Script Web App URL (For 2-Way Push &amp; Private Sheets)</label>
+                <input
+                  type="url"
+                  value={cfgWebhookUrl}
+                  onChange={(e) => setCfgWebhookUrl(e.target.value)}
+                  placeholder="https://script.google.com/macros/s/.../exec (leave empty to pull via public Sheet link)"
+                  className="w-full bg-background border border-border rounded-xl px-3 py-2 text-foreground font-mono text-[11px] focus:outline-none focus:ring-1 focus:ring-primary"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div className="space-y-1">
+                  <label className="font-semibold text-foreground block">Ledger Book Tab</label>
+                  <input
+                    type="text"
+                    value={cfgLedgerTab}
+                    onChange={(e) => setCfgLedgerTab(e.target.value)}
+                    placeholder="Income & Expense"
+                    className="w-full bg-background border border-border rounded-xl px-3 py-1.5 text-foreground font-mono text-[11px]"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="font-semibold text-foreground block">SS1 Donation Tab</label>
+                  <input
+                    type="text"
+                    value={cfgSs1Tab}
+                    onChange={(e) => setCfgSs1Tab(e.target.value)}
+                    placeholder="SS1 (250)"
+                    className="w-full bg-background border border-border rounded-xl px-3 py-1.5 text-foreground font-mono text-[11px]"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="font-semibold text-foreground block">SS2 Donation Tab</label>
+                  <input
+                    type="text"
+                    value={cfgSs2Tab}
+                    onChange={(e) => setCfgSs2Tab(e.target.value)}
+                    placeholder="SS2 (250)"
+                    className="w-full bg-background border border-border rounded-xl px-3 py-1.5 text-foreground font-mono text-[11px]"
+                  />
+                </div>
+              </div>
+
+              {cfgSavedMsg && (
+                <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 font-semibold text-[11px] flex items-center gap-1.5">
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                  <span>{cfgSavedMsg}</span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const cleanUrl = cfgSheetUrl.trim();
+                    const idMatch = cleanUrl.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
+                    updateSheetConfig({
+                      google_sheet_url: cleanUrl || FALLBACK_SHEET_URL,
+                      google_sheet_csv_url: idMatch ? `https://docs.google.com/spreadsheets/d/${idMatch[1]}/export?format=csv` : undefined,
+                      apps_script_url: cfgWebhookUrl.trim(),
+                      ledger_sheet_name: cfgLedgerTab.trim() || 'Income & Expense',
+                      ss1_sheet_name: cfgSs1Tab.trim() || 'SS1 (250)',
+                      ss2_sheet_name: cfgSs2Tab.trim() || 'SS2 (250)',
+                    });
+                    setCfgSavedMsg('Sheet configuration saved! Click "Sync Sheet" or "Sync SS1 & SS2" to pull live data.');
+                  }}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs cursor-pointer shadow-xs"
+                >
+                  Save Sheet Link
+                </button>
+              </div>
+            </div>
+
             <div className="text-xs text-muted-foreground space-y-2">
-              <p>
-                To enable <strong>automatic two-way synchronization</strong> between your Google Sheet tabs (<strong>Main</strong>, <strong>SS1</strong>, and <strong>SS2</strong>) and ChromaDiaries, copy the code below into your Google Sheet&apos;s <em>Extensions &gt; Apps Script</em> and deploy as Web App:
-              </p>
+              <div className="font-bold text-foreground">Apps Script Setup (for 2-Way Sync)</div>
               <ol className="list-decimal list-inside space-y-1 font-mono text-[11px] bg-muted/40 p-3 rounded-xl border border-border">
-                <li>Open your Google Sheet &gt; Extensions &gt; Apps Script</li>
-                <li>Paste this code replacing the existing editor code</li>
-                <li>Click <strong>Deploy &gt; New deployment</strong></li>
-                <li>Select type: <strong>Web app</strong></li>
+                <li>Open your new Google Sheet &gt; Extensions &gt; Apps Script</li>
+                <li>Replace all code with the script below and Save</li>
+                <li>Click <strong>Deploy &gt; New deployment &gt; Web app</strong></li>
                 <li>Execute as: <strong>Me</strong> | Who has access: <strong>Anyone</strong></li>
-                <li>Click <strong>Deploy</strong> and authorize permissions</li>
+                <li>Copy the Web App URL (ends with <code>/exec</code>) and paste it above</li>
               </ol>
             </div>
 
-            <div className="relative flex-1 min-h-0 bg-zinc-950 rounded-2xl border border-zinc-800 p-3 font-mono text-[11px] text-zinc-200 overflow-y-auto">
+            <div className="relative max-h-56 bg-zinc-950 rounded-2xl border border-zinc-800 p-3 font-mono text-[11px] text-zinc-200 overflow-y-auto">
               <pre className="whitespace-pre-wrap">{APPS_SCRIPT_CODE}</pre>
             </div>
 
             <div className="flex items-center justify-between pt-3 border-t border-border">
               <span className="text-[11px] text-muted-foreground">
-                Supports: <strong className="text-foreground">doGet</strong> (multi-tab SS1, SS2, Main) &amp; <strong className="text-foreground">doPost</strong> (student records &amp; ledger)
+                Tabs: <strong className="text-foreground">Income &amp; Expense</strong>, <strong className="text-foreground">SS1 (250)</strong>, <strong className="text-foreground">SS2 (250)</strong>
               </span>
               <div className="flex items-center gap-2">
                 <button
@@ -2428,7 +2634,7 @@ export default function FinancialWorkspacePage() {
                   className="px-4 py-2 rounded-xl bg-primary text-primary-foreground font-bold hover:bg-primary/90 text-xs flex items-center gap-1.5 shadow-xs cursor-pointer"
                 >
                   {isScriptCopied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-                  <span>{isScriptCopied ? 'Copied to Clipboard!' : 'Copy Script Code'}</span>
+                  <span>{isScriptCopied ? 'Copied!' : 'Copy Script Code'}</span>
                 </button>
               </div>
             </div>

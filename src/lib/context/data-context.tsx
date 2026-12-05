@@ -142,7 +142,7 @@ interface DataContextType {
   updateTodo: (id: string, updates: Partial<WorkspaceTodo>) => Promise<boolean>;
   deleteTodo: (id: string) => Promise<boolean>;
   toggleTodoStatus: (id: string) => Promise<boolean>;
-  syncStudentDonationsFromSheet: (sheetName: 'SS1' | 'SS2') => Promise<{ success: boolean; count: number; error?: string }>;
+  syncStudentDonationsFromSheet: (sheetName: 'SS1' | 'SS2' | 'ALL') => Promise<{ success: boolean; count: number; error?: string }>;
   pushToGoogleSheet: (webhookUrl?: string) => Promise<{ success: boolean; error?: string }>;
   toggleTaskTodo: (taskId: string, todoId: string) => Promise<boolean>;
   addTaskTodo: (taskId: string, text: string) => Promise<boolean>;
@@ -252,7 +252,40 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     if (typeof window !== 'undefined') {
       const stored = localStorage.getItem('chromadiaries_student_donations');
       if (stored) {
-        try { return JSON.parse(stored); } catch {}
+        try {
+          const parsed: StudentDonation[] = JSON.parse(stored);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+            let migrated = false;
+            const cleaned = parsed.map((d) => {
+              const pledged = Number(d.pledged_amount) || 250;
+              const collected = Math.max(0, Number(d.collected_amount) || 0);
+              const balance = Math.max(0, pledged - collected);
+              const status: 'paid' | 'partial' | 'pending' =
+                collected >= pledged ? 'paid' : collected > 0 ? 'partial' : 'pending';
+              let id = d.id;
+              if (!uuidRegex.test(String(id || ''))) {
+                migrated = true;
+                const sheetPrefix = d.sheet_name === 'SS2' ? '10000002' : '10000001';
+                const numPart = String(d.admission_no || d.serial_no || Math.floor(Math.random() * 999999)).replace(/\D/g, '') || '0';
+                id = `${sheetPrefix}-0000-4000-8000-${numPart.padStart(12, '0').slice(-12)}`;
+              }
+              return {
+                ...d,
+                id,
+                pledged_amount: pledged,
+                collected_amount: collected,
+                balance,
+                status,
+                receipt_no: collected > 0 ? (d.receipt_no || `REC-${d.sheet_name || 'SS1'}-${d.admission_no || d.serial_no || '01'}`) : null,
+              };
+            });
+            if (migrated) {
+              localStorage.setItem('chromadiaries_student_donations', JSON.stringify(cleaned));
+            }
+            return cleaned;
+          }
+        } catch {}
       }
     }
     return INITIAL_STUDENT_DONATIONS;
@@ -287,13 +320,18 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           const parsed = JSON.parse(stored);
           if (parsed && typeof parsed === 'object') {
             if (
-              !parsed.apps_script_url ||
+              parsed.apps_script_url &&
               parsed.apps_script_url.includes('AKfycbzFLHRck8uno6AyP9EKg7ej_8un_tZz22_lh0I1IFD0a76ubiPV1XrMYsqbyfefxCpj')
             ) {
               parsed.apps_script_url = INITIAL_FINANCE_SHEET_CONFIG.apps_script_url;
-              localStorage.setItem('chromadiaries_sheet_config', JSON.stringify(parsed));
             }
-            return parsed;
+            return {
+              ...INITIAL_FINANCE_SHEET_CONFIG,
+              ...parsed,
+              ledger_sheet_name: parsed.ledger_sheet_name || 'Income & Expense',
+              ss1_sheet_name: parsed.ss1_sheet_name || 'SS1 (250)',
+              ss2_sheet_name: parsed.ss2_sheet_name || 'SS2 (250)',
+            };
           }
         } catch {}
       }
@@ -1885,7 +1923,12 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       fetch('/api/finance/sync-sheet', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'push', webhookUrl: sheetConfig.apps_script_url, rows: [newEntry] }),
+        body: JSON.stringify({
+          action: 'push',
+          webhookUrl: sheetConfig.apps_script_url,
+          ledgerSheetName: sheetConfig.ledger_sheet_name || 'Income & Expense',
+          rows: [newEntry],
+        }),
       }).catch((e) => console.error('Failed to push new entry to sheet webhook:', e));
     }
 
@@ -1962,9 +2005,29 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
 
   // Financial Methods: Student Donations
   const addStudentDonation = async (donation: Omit<StudentDonation, 'id' | 'created_at' | 'updated_at'>): Promise<StudentDonation> => {
+    const pledged = Number(donation.pledged_amount) || 250;
+    const collected = Math.max(0, Number(donation.collected_amount) || 0);
+    const balance = Math.max(0, pledged - collected);
+    const status: 'paid' | 'partial' | 'pending' =
+      collected >= pledged ? 'paid' : collected > 0 ? 'partial' : 'pending';
+    const sheetKey = donation.sheet_name || 'SS1';
+    const existingInSheet = studentDonations.filter((d) => d.sheet_name === sheetKey);
+    const nextSerial =
+      donation.serial_no ||
+      (existingInSheet.length > 0
+        ? Math.max(...existingInSheet.map((d) => Number(d.serial_no) || 0)) + 1
+        : 1);
+
     const newDonation: StudentDonation = {
       ...donation,
       id: generateUUID(),
+      serial_no: nextSerial,
+      sheet_name: sheetKey,
+      pledged_amount: pledged,
+      collected_amount: collected,
+      balance,
+      status,
+      receipt_no: collected > 0 ? (donation.receipt_no || `REC-${sheetKey}-${donation.admission_no || nextSerial}`) : null,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
     };
@@ -1980,9 +2043,8 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     if (isSupabaseConfigured()) {
       const supabase = createClient();
       if (supabase) {
-        supabase.from('student_donations').insert([newDonation]).then(({ error }) => {
-          if (error) console.error('Supabase addStudentDonation error:', error);
-        });
+        const { error } = await supabase.from('student_donations').upsert([newDonation]);
+        if (error) console.error('Supabase addStudentDonation error:', error);
       }
     }
 
@@ -1993,6 +2055,8 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         body: JSON.stringify({
           action: 'push_student',
           webhookUrl: sheetConfig.apps_script_url,
+          ss1SheetName: sheetConfig.ss1_sheet_name || 'SS1 (250)',
+          ss2SheetName: sheetConfig.ss2_sheet_name || 'SS2 (250)',
           sheet: newDonation.sheet_name || 'SS1',
           student: newDonation,
         }),
@@ -2003,15 +2067,36 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   };
 
   const updateStudentDonation = async (id: string, updates: Partial<StudentDonation>): Promise<boolean> => {
-    let targetDonation: StudentDonation | undefined;
+    const existing = studentDonations.find((d) => d.id === id);
+    const mergedPledged = Number(updates.pledged_amount !== undefined ? updates.pledged_amount : existing?.pledged_amount) || 250;
+    const mergedCollected = Math.max(0, Number(updates.collected_amount !== undefined ? updates.collected_amount : existing?.collected_amount) || 0);
+    const mergedBalance = Math.max(0, mergedPledged - mergedCollected);
+    const mergedStatus: 'paid' | 'partial' | 'pending' =
+      mergedCollected >= mergedPledged ? 'paid' : mergedCollected > 0 ? 'partial' : 'pending';
+    const mergedSheet = updates.sheet_name || existing?.sheet_name || 'SS1';
+    const mergedAdNo = updates.admission_no ?? existing?.admission_no ?? existing?.serial_no ?? '01';
+    const mergedReceipt =
+      mergedCollected > 0
+        ? (updates.receipt_no || existing?.receipt_no || `REC-${mergedSheet}-${mergedAdNo}`)
+        : null;
+
+    const normalizedUpdates: Partial<StudentDonation> = {
+      ...updates,
+      pledged_amount: mergedPledged,
+      collected_amount: mergedCollected,
+      balance: mergedBalance,
+      status: mergedStatus,
+      receipt_no: mergedReceipt,
+      payment_mode: mergedCollected > 0 ? (updates.payment_mode || existing?.payment_mode || 'Cash') : undefined,
+      updated_at: new Date().toISOString(),
+    };
+
+    const targetDonation: StudentDonation | undefined = existing
+      ? { ...existing, ...normalizedUpdates }
+      : undefined;
+
     setStudentDonations((prev) => {
-      const updated = prev.map((d) => {
-        if (d.id === id) {
-          targetDonation = { ...d, ...updates, updated_at: new Date().toISOString() };
-          return targetDonation;
-        }
-        return d;
-      });
+      const updated = prev.map((d) => (d.id === id ? { ...d, ...normalizedUpdates } : d));
       if (typeof window !== 'undefined') {
         localStorage.setItem('chromadiaries_student_donations', JSON.stringify(updated));
       }
@@ -2021,9 +2106,13 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     if (isSupabaseConfigured()) {
       const supabase = createClient();
       if (supabase) {
-        supabase.from('student_donations').update({ ...updates, updated_at: new Date().toISOString() }).eq('id', id).then(({ error }) => {
+        if (targetDonation && toValidUUIDOrNull(targetDonation.id)) {
+          const { error } = await supabase.from('student_donations').upsert([targetDonation]);
+          if (error) console.error('Supabase updateStudentDonation upsert error:', error);
+        } else if (toValidUUIDOrNull(id)) {
+          const { error } = await supabase.from('student_donations').update(normalizedUpdates).eq('id', id);
           if (error) console.error('Supabase updateStudentDonation error:', error);
-        });
+        }
       }
     }
 
@@ -2035,7 +2124,9 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         body: JSON.stringify({
           action: 'push_student',
           webhookUrl: sheetConfig.apps_script_url,
-          sheet: (targetDonation as StudentDonation).sheet_name || 'SS1',
+          ss1SheetName: sheetConfig.ss1_sheet_name || 'SS1 (250)',
+          ss2SheetName: sheetConfig.ss2_sheet_name || 'SS2 (250)',
+          sheet: targetDonation.sheet_name || 'SS1',
           student: targetDonation,
         }),
       }).catch((e) => console.error('Failed to auto-push updated student to sheet:', e));
@@ -2154,15 +2245,20 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
 
   const syncFromGoogleSheet = async (sheetUrlOrCsv?: string): Promise<{ success: boolean; count: number; error?: string }> => {
     const targetUrl = sheetUrlOrCsv || sheetConfig.google_sheet_url || sheetConfig.google_sheet_csv_url;
-    if (!targetUrl) {
-      return { success: false, count: 0, error: 'No Google Sheet URL configured.' };
+    if (!targetUrl && !sheetConfig.apps_script_url) {
+      return { success: false, count: 0, error: 'No Google Sheet URL or Apps Script URL configured.' };
     }
 
     try {
       const res = await fetch('/api/finance/sync-sheet', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'pull', sheetUrl: targetUrl }),
+        body: JSON.stringify({
+          action: 'pull',
+          sheetUrl: targetUrl,
+          webhookUrl: sheetConfig.apps_script_url || '',
+          ledgerSheetName: sheetConfig.ledger_sheet_name || 'Income & Expense',
+        }),
       });
 
       const data = await res.json();
@@ -2175,6 +2271,16 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         if (typeof window !== 'undefined') {
           localStorage.setItem('chromadiaries_ledger_entries', JSON.stringify(data.rows));
         }
+
+        if (isSupabaseConfigured()) {
+          const supabase = createClient();
+          if (supabase) {
+            await supabase.from('ledger_entries').delete().neq('id', '00000000-0000-0000-0000-000000000000');
+            const { error: insErr } = await supabase.from('ledger_entries').insert(data.rows);
+            if (insErr) console.error('Supabase ledger sync write error:', insErr);
+          }
+        }
+
         updateSheetConfig({ last_synced_at: new Date().toISOString() });
         return { success: true, count: data.rows.length };
       }
@@ -2195,7 +2301,12 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       const res = await fetch('/api/finance/sync-sheet', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'push', webhookUrl: targetUrl, rows: ledgerEntries }),
+        body: JSON.stringify({
+          action: 'push',
+          webhookUrl: targetUrl,
+          ledgerSheetName: sheetConfig.ledger_sheet_name || 'Income & Expense',
+          rows: ledgerEntries,
+        }),
       });
 
       const data = await res.json();
@@ -2210,42 +2321,60 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const syncStudentDonationsFromSheet = async (sheetName: 'SS1' | 'SS2'): Promise<{ success: boolean; count: number; error?: string }> => {
-    try {
-      const res = await fetch(`/api/finance/sync-sheet?sheet=${sheetName}`, {
-        method: 'GET',
-      });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        return { success: false, count: 0, error: data.error || `Failed to pull ${sheetName} from Google Sheet.` };
-      }
-      if (data.students && Array.isArray(data.students) && data.students.length > 0) {
-        setStudentDonations((prev) => {
-          const otherStudents = prev.filter((s) => s.sheet_name !== sheetName);
-          const updated = [...otherStudents, ...data.students];
-          if (typeof window !== 'undefined') {
-            localStorage.setItem('chromadiaries_student_donations', JSON.stringify(updated));
-          }
-          return updated;
+  const syncStudentDonationsFromSheet = async (sheetName: 'SS1' | 'SS2' | 'ALL'): Promise<{ success: boolean; count: number; error?: string }> => {
+    const sheetsToSync: Array<'SS1' | 'SS2'> = sheetName === 'ALL' ? ['SS1', 'SS2'] : [sheetName];
+    let totalCount = 0;
+    const errors: string[] = [];
+
+    for (const targetSheet of sheetsToSync) {
+      try {
+        const tabName = targetSheet === 'SS2' ? (sheetConfig.ss2_sheet_name || 'SS2 (250)') : (sheetConfig.ss1_sheet_name || 'SS1 (250)');
+        const params = new URLSearchParams({
+          sheet: targetSheet,
+          tabName,
+          sheetUrl: sheetConfig.google_sheet_url || '',
+          webhookUrl: sheetConfig.apps_script_url || '',
         });
-
-        if (isSupabaseConfigured()) {
-          const supabase = createClient();
-          if (supabase) {
-            supabase.from('student_donations').delete().eq('sheet_name', sheetName).then(() => {
-              supabase.from('student_donations').insert(data.students).then(({ error }) => {
-                if (error) console.error('Supabase student_donations sync error:', error);
-              });
-            });
-          }
+        const res = await fetch(`/api/finance/sync-sheet?${params.toString()}`, {
+          method: 'GET',
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          errors.push(data.error || `Failed to pull ${tabName}.`);
+          continue;
         }
-
-        return { success: true, count: data.students.length };
+        if (data.students && Array.isArray(data.students) && data.students.length > 0) {
+          totalCount += data.students.length;
+          setStudentDonations((prev) => {
+            const otherStudents = prev.filter((s) => s.sheet_name !== targetSheet);
+            const updated = [...otherStudents, ...data.students];
+            if (typeof window !== 'undefined') {
+              localStorage.setItem('chromadiaries_student_donations', JSON.stringify(updated));
+            }
+            return updated;
+          });
+        } else {
+          errors.push(`No rows returned for ${tabName}`);
+        }
+      } catch (err: any) {
+        errors.push(err.message || `Error syncing ${targetSheet}`);
       }
-      return { success: false, count: 0, error: `No rows returned for ${sheetName}` };
-    } catch (err: any) {
-      return { success: false, count: 0, error: err.message || `Error syncing ${sheetName}` };
     }
+
+    if (totalCount > 0) {
+      updateSheetConfig({ last_synced_at: new Date().toISOString() });
+      return {
+        success: true,
+        count: totalCount,
+        error: errors.length > 0 ? errors.join(' | ') : undefined,
+      };
+    }
+
+    return {
+      success: false,
+      count: 0,
+      error: errors.join(' | ') || `Failed to pull ${sheetName} from Google Sheet.`,
+    };
   };
 
   // Workspace To-Do Methods

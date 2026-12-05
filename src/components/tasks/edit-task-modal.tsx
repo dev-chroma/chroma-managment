@@ -31,6 +31,7 @@ export function EditTaskModal({
   const [deadline, setDeadline] = useState('');
   const [description, setDescription] = useState('');
   const [eventVenue, setEventVenue] = useState('');
+  const [fileLink, setFileLink] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -54,6 +55,7 @@ export function EditTaskModal({
       setDeadline(task.deadline ? task.deadline.slice(0, 10) : '');
       setDescription(task.description || '');
       setEventVenue(task.custom_fields?.event_venue || '');
+      setFileLink(task.custom_fields?.file_link || '');
       setError(null);
     }
   }, [task, categories]);
@@ -81,6 +83,7 @@ export function EditTaskModal({
           ...task.custom_fields,
           category: category.trim(),
           ...(department?.slug === 'programe' ? { event_venue: eventVenue.trim() } : {}),
+          ...(department?.slug === 'media' ? { file_link: fileLink.trim() } : {}),
         },
         assigned_to: assignedTo || null,
         deadline: deadline ? new Date(deadline).toISOString() : null,
@@ -238,6 +241,23 @@ export function EditTaskModal({
               />
             </div>
           </div>
+
+          {/* File Link (Media only) */}
+          {department?.slug === 'media' && (
+            <div>
+              <label className="block font-semibold text-foreground mb-1 flex items-center gap-1.5">
+                <LinkIcon className="h-3.5 w-3.5 text-primary" />
+                <span>File Link</span>
+              </label>
+              <input
+                type="url"
+                value={fileLink}
+                onChange={(e) => setFileLink(e.target.value)}
+                placeholder="https://drive.google.com/..."
+                className="w-full bg-background border border-border rounded-xl px-3 py-2 text-foreground font-mono text-[11px] focus:ring-1 focus:ring-primary text-xs"
+              />
+            </div>
+          )}
 
           {/* Profile Link (Editing only) / Event URL (Programe only) */}
           {(!department?.slug || department.slug === 'editing' || department.slug === 'programe') && (

@@ -265,10 +265,10 @@ const rawSS2Data: Array<{ no: number; ad: number; name: string; amt: number; pai
 
 export const INITIAL_STUDENT_DONATIONS: StudentDonation[] = [
   ...rawSS1Data.map((d) => {
-    const bal = d.amt - d.paid;
+    const bal = Math.max(0, d.amt - d.paid);
     const status: 'paid' | 'partial' | 'pending' = d.paid >= d.amt ? 'paid' : d.paid > 0 ? 'partial' : 'pending';
     return {
-      id: `sd-ss1-${d.ad}`,
+      id: `10000001-0000-4000-8000-${String(d.ad).padStart(12, '0')}`,
       serial_no: d.no,
       admission_no: String(d.ad),
       student_name: d.name,
@@ -289,10 +289,10 @@ export const INITIAL_STUDENT_DONATIONS: StudentDonation[] = [
     };
   }),
   ...rawSS2Data.map((d) => {
-    const bal = d.amt - d.paid;
+    const bal = Math.max(0, d.amt - d.paid);
     const status: 'paid' | 'partial' | 'pending' = d.paid >= d.amt ? 'paid' : d.paid > 0 ? 'partial' : 'pending';
     return {
-      id: `sd-ss2-${d.ad}`,
+      id: `10000002-0000-4000-8000-${String(d.ad).padStart(12, '0')}`,
       serial_no: d.no,
       admission_no: String(d.ad),
       student_name: d.name,
@@ -320,6 +320,9 @@ export const INITIAL_FINANCE_SHEET_CONFIG: FinanceSheetConfig = {
   google_sheet_url: 'https://docs.google.com/spreadsheets/d/1YtLXElTsedWX3kFPqoE4iJn84ige3-U1ftojhmfcxxM/edit?gid=0#gid=0',
   google_sheet_csv_url: 'https://docs.google.com/spreadsheets/d/1YtLXElTsedWX3kFPqoE4iJn84ige3-U1ftojhmfcxxM/export?format=csv',
   apps_script_url: 'https://script.google.com/macros/s/AKfycbzgK9hQUjKqtQaEd6mV901X19iF1d0i78NgVQHYsPjWMMImucl-I_Ts3m233N6gOGVY/exec',
+  ledger_sheet_name: 'Income & Expense',
+  ss1_sheet_name: 'SS1 (250)',
+  ss2_sheet_name: 'SS2 (250)',
   auto_sync: true,
   last_synced_at: now.toISOString(),
 };

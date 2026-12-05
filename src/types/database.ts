@@ -262,6 +262,9 @@ export interface FinanceSheetConfig {
   google_sheet_url?: string;
   google_sheet_csv_url?: string;
   apps_script_url?: string;
+  ledger_sheet_name?: string;
+  ss1_sheet_name?: string;
+  ss2_sheet_name?: string;
   auto_sync: boolean;
   last_synced_at?: string | null;
 }

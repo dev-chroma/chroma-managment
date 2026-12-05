@@ -280,6 +280,21 @@ export function TaskDetailModal({
             </div>
           )}
 
+          {department.slug === 'media' && task.custom_fields?.file_link && (
+            <div>
+              <span className="text-muted-foreground block text-[11px]">File Link</span>
+              <a
+                href={task.custom_fields.file_link}
+                target="_blank"
+                rel="noreferrer"
+                className="text-primary hover:underline mt-1 inline-flex items-center gap-1 font-medium"
+              >
+                <span>Open File</span>
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            </div>
+          )}
+
           {task.profile_link && (department.slug === 'editing' || department.slug === 'programe') && (
             <div>
               <span className="text-muted-foreground block text-[11px]">Profile / Link</span>

@@ -524,6 +524,18 @@ export default function DepartmentWorkspacePage() {
                         Author: <strong className="text-foreground">{task.author_name}</strong>
                       </span>
                     )}
+                    {deptSlug === 'media' && task.custom_fields?.file_link && (
+                      <a
+                        href={task.custom_fields.file_link}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(e) => e.stopPropagation()}
+                        className="text-[11px] font-semibold text-primary hover:underline inline-flex items-center gap-1 bg-primary/10 px-2 py-0.5 rounded-md"
+                      >
+                        <span>File Link</span>
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
@@ -721,6 +733,9 @@ export default function DepartmentWorkspacePage() {
                   {(deptSlug === 'editing' || deptSlug === 'programe') && (
                     <th className="py-3.5 px-4 font-bold text-foreground">{deptSlug === 'programe' ? 'CHECKLIST / TODOS' : 'PROFILE LINK'}</th>
                   )}
+                  {deptSlug === 'media' && (
+                    <th className="py-3.5 px-4 font-bold text-foreground">FILE LINK</th>
+                  )}
                   <th className="py-3.5 px-4 font-bold text-foreground">CATEGORY</th>
                   <th className="py-3.5 px-4 font-bold text-foreground">STATUS</th>
                   <th className="py-3.5 px-4 font-bold text-foreground">ASSIGNEE</th>
@@ -804,6 +819,27 @@ export default function DepartmentWorkspacePage() {
                               title={task.profile_link}
                             >
                               <span className="truncate">{task.profile_link}</span>
+                              <ExternalLink className="h-3 w-3 shrink-0 opacity-70" />
+                            </a>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                      )}
+
+                      {/* FILE LINK (Media only) */}
+                      {deptSlug === 'media' && (
+                        <td className="py-3.5 px-4 text-muted-foreground max-w-[220px] truncate font-mono text-[11px]">
+                          {task.custom_fields?.file_link ? (
+                            <a
+                              href={task.custom_fields.file_link}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={(e) => e.stopPropagation()}
+                              className="hover:text-primary hover:underline flex items-center gap-1 truncate text-primary font-medium"
+                              title={task.custom_fields.file_link}
+                            >
+                              <span className="truncate">{task.custom_fields.file_link}</span>
                               <ExternalLink className="h-3 w-3 shrink-0 opacity-70" />
                             </a>
                           ) : (

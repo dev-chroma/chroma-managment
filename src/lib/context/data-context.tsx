@@ -37,7 +37,6 @@ import {
   INITIAL_RESOURCES,
   INITIAL_ROLE_REQUESTS,
   DEFAULT_DEPARTMENT_CATEGORIES,
-  INITIAL_LEDGER_ENTRIES,
   INITIAL_MONEY_HOLDINGS,
   INITIAL_STUDENT_DONATIONS,
   INITIAL_DEBT_ENTRIES,
@@ -245,16 +244,8 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     return INITIAL_TODOS;
   });
 
-  // Financial Workspace States (Ledger, Money Holdings, Student Donations)
-  const [ledgerEntries, setLedgerEntries] = useState<LedgerEntry[]>(() => {
-    if (typeof window !== 'undefined') {
-      const stored = localStorage.getItem('chromadiaries_ledger_entries');
-      if (stored) {
-        try { return JSON.parse(stored); } catch {}
-      }
-    }
-    return INITIAL_LEDGER_ENTRIES;
-  });
+  // Financial Workspace States (Ledger is strictly synced ONLY from/to Google Sheet)
+  const [ledgerEntries, setLedgerEntries] = useState<LedgerEntry[]>([]);
 
   const [studentDonations, setStudentDonations] = useState<StudentDonation[]>(() => {
     if (typeof window !== 'undefined') {
@@ -330,7 +321,8 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
             if (
               !parsed.apps_script_url ||
               parsed.apps_script_url.includes('AKfycbzFLHRck8uno6AyP9EKg7ej_8un_tZz22_lh0I1IFD0a76ubiPV1XrMYsqbyfefxCpj') ||
-              parsed.apps_script_url.includes('AKfycbzgK9hQUjKqtQaEd6mV901X19iF1d0i78NgVQHYsPjWMMImucl-I_Ts3m233N6gOGVY')
+              parsed.apps_script_url.includes('AKfycbzgK9hQUjKqtQaEd6mV901X19iF1d0i78NgVQHYsPjWMMImucl-I_Ts3m233N6gOGVY') ||
+              parsed.apps_script_url.includes('AKfycbwxaCy4L62S5NcoiuU3S2K260P0qT5gsdDeiNYrYRFsgSuHzATdF2H4feF7QJmQWfHh')
             ) {
               parsed.apps_script_url = INITIAL_FINANCE_SHEET_CONFIG.apps_script_url;
             }
@@ -605,14 +597,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           setActivityLogs(logsData as TaskActivityLog[]);
         }
 
-        // Live Ledger Entries
-        const { data: ledgerData, error: ledgerError } = await supabase
-          .from('ledger_entries')
-          .select('*')
-          .order('serial_no', { ascending: true, nullsFirst: false });
-        if (!ledgerError && ledgerData && ledgerData.length > 0) {
-          setLedgerEntries(ledgerData as LedgerEntry[]);
-        }
+        // Ledger Entries are strictly synced from/to Google Sheet only (never loaded from Supabase)
 
         // Live Student Donations
         const { data: donData, error: donError } = await supabase
@@ -1925,7 +1910,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     return true;
   };
 
-  // Financial Methods: Ledger
+  // Financial Methods: Ledger (Strictly synced ONLY from Google Sheet and to Google Sheet)
   const addLedgerEntry = async (data: Omit<LedgerEntry, 'id' | 'created_at' | 'updated_at'>): Promise<LedgerEntry> => {
     const newEntry: LedgerEntry = {
       ...data,
@@ -1934,23 +1919,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       updated_at: new Date().toISOString(),
     };
 
-    setLedgerEntries((prev) => {
-      // Add at bottom as requested
-      const updated = [...prev, newEntry];
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('chromadiaries_ledger_entries', JSON.stringify(updated));
-      }
-      return updated;
-    });
-
-    if (isSupabaseConfigured()) {
-      const supabase = createClient();
-      if (supabase) {
-        supabase.from('ledger_entries').insert([newEntry]).then(({ error }) => {
-          if (error) console.error('Supabase addLedgerEntry error:', error);
-        });
-      }
-    }
+    setLedgerEntries((prev) => [...prev, newEntry]);
 
     if (sheetConfig.apps_script_url) {
       fetch('/api/finance/sync-sheet', {
@@ -1969,42 +1938,52 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   };
 
   const updateLedgerEntry = async (id: string, updates: Partial<LedgerEntry>): Promise<boolean> => {
-    setLedgerEntries((prev) => {
-      const updated = prev.map((entry) =>
+    const prevEntry = ledgerEntries.find((e) => e.id === id);
+    const mergedEntry: LedgerEntry | null = prevEntry
+      ? { ...prevEntry, ...updates, updated_at: new Date().toISOString() }
+      : null;
+
+    setLedgerEntries((prev) =>
+      prev.map((entry) =>
         entry.id === id ? { ...entry, ...updates, updated_at: new Date().toISOString() } : entry
-      );
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('chromadiaries_ledger_entries', JSON.stringify(updated));
-      }
-      return updated;
-    });
-    if (isSupabaseConfigured()) {
-      const supabase = createClient();
-      if (supabase) {
-        supabase.from('ledger_entries').update({ ...updates, updated_at: new Date().toISOString() }).eq('id', id).then(({ error }) => {
-          if (error) console.error('Supabase updateLedgerEntry error:', error);
-        });
-      }
+      )
+    );
+
+    if (sheetConfig.apps_script_url && mergedEntry) {
+      fetch('/api/finance/sync-sheet', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'update_ledger',
+          webhookUrl: sheetConfig.apps_script_url,
+          ledgerSheetName: sheetConfig.ledger_sheet_name || 'Income & Expense',
+          prevEntry,
+          entry: mergedEntry,
+        }),
+      }).catch((e) => console.error('Failed to update ledger entry in sheet webhook:', e));
     }
+
     return true;
   };
 
   const deleteLedgerEntry = async (id: string): Promise<boolean> => {
-    setLedgerEntries((prev) => {
-      const updated = prev.filter((entry) => entry.id !== id);
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('chromadiaries_ledger_entries', JSON.stringify(updated));
-      }
-      return updated;
-    });
-    if (isSupabaseConfigured()) {
-      const supabase = createClient();
-      if (supabase) {
-        supabase.from('ledger_entries').delete().eq('id', id).then(({ error }) => {
-          if (error) console.error('Supabase deleteLedgerEntry error:', error);
-        });
-      }
+    const targetEntry = ledgerEntries.find((e) => e.id === id);
+
+    setLedgerEntries((prev) => prev.filter((entry) => entry.id !== id));
+
+    if (sheetConfig.apps_script_url && targetEntry) {
+      fetch('/api/finance/sync-sheet', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'delete_ledger',
+          webhookUrl: sheetConfig.apps_script_url,
+          ledgerSheetName: sheetConfig.ledger_sheet_name || 'Income & Expense',
+          entry: targetEntry,
+        }),
+      }).catch((e) => console.error('Failed to delete ledger entry in sheet webhook:', e));
     }
+
     return true;
   };
 
@@ -2016,21 +1995,19 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       updated_at: new Date().toISOString(),
     }));
 
-    setLedgerEntries((prev) => {
-      const updated = [...prev, ...formatted];
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('chromadiaries_ledger_entries', JSON.stringify(updated));
-      }
-      return updated;
-    });
+    setLedgerEntries((prev) => [...prev, ...formatted]);
 
-    if (isSupabaseConfigured()) {
-      const supabase = createClient();
-      if (supabase) {
-        supabase.from('ledger_entries').insert(formatted).then(({ error }) => {
-          if (error) console.error('Supabase bulkImportLedger error:', error);
-        });
-      }
+    if (sheetConfig.apps_script_url && formatted.length > 0) {
+      fetch('/api/finance/sync-sheet', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'push',
+          webhookUrl: sheetConfig.apps_script_url,
+          ledgerSheetName: sheetConfig.ledger_sheet_name || 'Income & Expense',
+          rows: formatted,
+        }),
+      }).catch((e) => console.error('Failed to push bulk ledger entries to sheet webhook:', e));
     }
 
     return formatted.length;
@@ -2299,21 +2276,11 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         return { success: false, count: 0, error: data.error || 'Failed to pull from Google Sheet.' };
       }
 
-      if (data.rows && Array.isArray(data.rows) && data.rows.length > 0) {
+      if (data.rows && Array.isArray(data.rows)) {
         setLedgerEntries(data.rows);
         if (typeof window !== 'undefined') {
-          localStorage.setItem('chromadiaries_ledger_entries', JSON.stringify(data.rows));
+          localStorage.removeItem('chromadiaries_ledger_entries');
         }
-
-        if (isSupabaseConfigured()) {
-          const supabase = createClient();
-          if (supabase) {
-            await supabase.from('ledger_entries').delete().neq('id', '00000000-0000-0000-0000-000000000000');
-            const { error: insErr } = await supabase.from('ledger_entries').insert(data.rows);
-            if (insErr) console.error('Supabase ledger sync write error:', insErr);
-          }
-        }
-
         updateSheetConfig({ last_synced_at: new Date().toISOString() });
         return { success: true, count: data.rows.length };
       }
@@ -2323,6 +2290,17 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       return { success: false, count: 0, error: err.message || 'Network error syncing sheet.' };
     }
   };
+
+  // Auto-load Ledger strictly from Google Sheet on mount / refresh (never from Supabase or mock data)
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem('chromadiaries_ledger_entries');
+    }
+    syncFromGoogleSheet().catch((e) => {
+      console.warn('Initial Google Sheet ledger pull failed:', e);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const pushToGoogleSheet = async (webhookUrl?: string): Promise<{ success: boolean; error?: string }> => {
     const targetUrl = webhookUrl || sheetConfig.apps_script_url;

@@ -79,7 +79,7 @@ export function ExecutiveTelemetry({
   const totalWritingsReceived = editingTasks.length;
   const acceptanceRate = totalWritingsReceived > 0 
     ? Math.round((writingsAccepted / totalWritingsReceived) * 100) 
-    : 100;
+    : 0;
 
   // ---------------------------------------------------------------------------
   // 2. Specific Asset Counts (Promo Videos & Writing Posters)
@@ -144,7 +144,7 @@ export function ExecutiveTelemetry({
     const memberCount = Math.max(1, members.filter((m) => m.department_id === dept.id).length);
     const expectedTarget = weeklyTarget * memberCount;
 
-    const completionRate = deptTasks.length > 0 ? (finishedCount / deptTasks.length) * 100 : 100;
+    const completionRate = deptTasks.length > 0 ? (finishedCount / deptTasks.length) * 100 : 0;
     const targetPaceRate = Math.min(150, Math.round((finishedCount / expectedTarget) * 100));
 
     // Performance Score formula
@@ -610,7 +610,7 @@ export function ExecutiveTelemetry({
                         if (isFinished) finished++;
                         else inProg++;
                       }
-                      const rate = mTasks.length > 0 ? Math.round((finished / mTasks.length) * 100) : 100;
+                      const rate = mTasks.length > 0 ? Math.round((finished / mTasks.length) * 100) : 0;
 
                       return (
                         <tr key={member.id} className="hover:bg-muted/30 transition-colors">

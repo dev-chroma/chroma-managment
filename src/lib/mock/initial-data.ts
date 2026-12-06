@@ -322,7 +322,7 @@ export const INITIAL_DEBT_ENTRIES: DebtEntry[] = [];
 export const INITIAL_FINANCE_SHEET_CONFIG: FinanceSheetConfig = {
   google_sheet_url: 'https://docs.google.com/spreadsheets/d/1564XeP3YF0o7KzM26-QQjamjNal19tL-hl_nSFv0p9M/edit?pli=1&gid=1406636620#gid=1406636620',
   google_sheet_csv_url: 'https://docs.google.com/spreadsheets/d/1564XeP3YF0o7KzM26-QQjamjNal19tL-hl_nSFv0p9M/export?format=csv',
-  apps_script_url: 'https://script.google.com/macros/s/AKfycbwxaCy4L62S5NcoiuU3S2K260P0qT5gsdDeiNYrYRFsgSuHzATdF2H4feF7QJmQWfHh/exec',
+  apps_script_url: 'https://script.google.com/macros/s/AKfycbyWGqXxMQw63JVAX1LjJ_RXqIQX-RtoXRZxbpnmQtPEKn9UL2jeLG2z8DolAPRPWkpN/exec',
   ledger_sheet_name: 'Income & Expense',
   ss1_sheet_name: 'SS1 (250)',
   ss2_sheet_name: 'SS2 (250)',

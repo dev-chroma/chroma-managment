@@ -7,7 +7,7 @@ const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://jvylhtbypl
 const SUPABASE_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'sb_publishable_Q4fHWUSyInCkrEMbqGlQDg_7kVRD-hB';
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 
-const DEFAULT_WEBHOOK_URL = 'https://script.google.com/macros/s/AKfycbwxaCy4L62S5NcoiuU3S2K260P0qT5gsdDeiNYrYRFsgSuHzATdF2H4feF7QJmQWfHh/exec';
+const DEFAULT_WEBHOOK_URL = 'https://script.google.com/macros/s/AKfycbyWGqXxMQw63JVAX1LjJ_RXqIQX-RtoXRZxbpnmQtPEKn9UL2jeLG2z8DolAPRPWkpN/exec';
 const DEFAULT_SHEET_URL = 'https://docs.google.com/spreadsheets/d/1564XeP3YF0o7KzM26-QQjamjNal19tL-hl_nSFv0p9M/edit?pli=1&gid=1406636620#gid=1406636620';
 
 const DEFAULT_LEDGER_TAB = 'Income & Expense';
@@ -361,6 +361,51 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ success: true, message: 'Ledger pushed to Google Sheets successfully.', details: resText });
       } catch (err: any) {
         return NextResponse.json({ success: false, error: 'Failed to push to Webhook: ' + err.message }, { status: 500 });
+      }
+    }
+
+    if (action === 'update_ledger') {
+      if (!targetWebhook) {
+        return NextResponse.json({ success: false, error: 'No Google Apps Script Webhook URL configured.' }, { status: 400 });
+      }
+      try {
+        const res = await fetch(targetWebhook, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'update_ledger',
+            sheet: ledgerSheetName || DEFAULT_LEDGER_TAB,
+            prevEntry: body.prevEntry || null,
+            entry: body.entry || {},
+          }),
+          redirect: 'follow',
+        });
+        const resText = await res.text();
+        return NextResponse.json({ success: true, message: 'Ledger entry updated in Google Sheet.', details: resText });
+      } catch (err: any) {
+        return NextResponse.json({ success: false, error: 'Failed to update ledger in sheet: ' + err.message }, { status: 500 });
+      }
+    }
+
+    if (action === 'delete_ledger') {
+      if (!targetWebhook) {
+        return NextResponse.json({ success: false, error: 'No Google Apps Script Webhook URL configured.' }, { status: 400 });
+      }
+      try {
+        const res = await fetch(targetWebhook, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'delete_ledger',
+            sheet: ledgerSheetName || DEFAULT_LEDGER_TAB,
+            entry: body.entry || {},
+          }),
+          redirect: 'follow',
+        });
+        const resText = await res.text();
+        return NextResponse.json({ success: true, message: 'Ledger entry deleted from Google Sheet.', details: resText });
+      } catch (err: any) {
+        return NextResponse.json({ success: false, error: 'Failed to delete ledger from sheet: ' + err.message }, { status: 500 });
       }
     }
 

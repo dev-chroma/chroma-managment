@@ -3,7 +3,7 @@
 // Authoritative reporting for Executive Dashboard, Analysis & Auditing
 // =============================================================================
 
-import { Task, TaskStatus, Department, Profile, WeeklyTarget, ActivityLog, LedgerEntry, StudentDonation, MoneyHolding } from '@/types/database';
+import { Task, TaskStatus, Department, Profile, WeeklyTarget, ActivityLog, LedgerEntry, StudentDonation, MoneyHolding, DebtEntry } from '@/types/database';
 import { isTaskQualifyingFinished, classifyTaskStatus, evaluateTaskTiming } from './workload-engine';
 import { format, parseISO } from 'date-fns';
 import { CHROMA_LOGO_BASE64, GM_SIGN_BASE64 } from '@/lib/assets/brand-assets';
@@ -107,29 +107,33 @@ export function exportAnalysisToExcel({
       const { isFinished } = isTaskQualifyingFinished(dt, statuses, dept.slug);
       if (isFinished) deptFinished++;
     }
-    const rate = deptTasks.length > 0 ? `${Math.round((deptFinished / deptTasks.length) * 100)}%` : '100%';
+    const rate = deptTasks.length > 0 ? `${Math.round((deptFinished / deptTasks.length) * 100)}%` : '0%';
     rows.push([dept.name, dept.slug, target, deptTasks.length, deptFinished, deptTasks.length - deptFinished, rate]);
   }
   rows.push([]);
 
   // SECTION 2.5: On-Time vs Delayed Delivery Audit (Per Department & Member)
   rows.push(['=== 2.5 ON-TIME VS DELAYED DELIVERY AUDIT ===']);
-  rows.push(['Department', 'Finished Tasks', 'Delivered On-Time', 'Delivered Delayed', 'On-Time Pacing Rate']);
+  rows.push(['Department', 'Finished Tasks', 'Delivered On-Time', 'Delivered Delayed', 'Overdue Pending', 'On-Time Pacing Rate']);
   for (const dept of departments) {
     const deptTasks = activeTasks.filter((t) => t.department_id === dept.id);
     let onTimeCount = 0;
     let delayedCount = 0;
     let finishedCount = 0;
+    let overdueCount = 0;
     for (const dt of deptTasks) {
       const timing = evaluateTaskTiming(dt, statuses, dept.slug);
       if (timing.isFinished) {
         finishedCount++;
         if (timing.isOnTime) onTimeCount++;
         if (timing.isDelayed) delayedCount++;
+      } else if (timing.isOverdue) {
+        overdueCount++;
       }
     }
-    const pace = finishedCount > 0 ? `${Math.round((onTimeCount / finishedCount) * 100)}%` : '100%';
-    rows.push([dept.name, finishedCount, onTimeCount, delayedCount, pace]);
+    const evaluatedCount = finishedCount + overdueCount;
+    const pace = evaluatedCount > 0 ? `${Math.round((onTimeCount / evaluatedCount) * 100)}%` : '0%';
+    rows.push([dept.name, finishedCount, onTimeCount, delayedCount, overdueCount, pace]);
   }
   rows.push([]);
 
@@ -231,7 +235,7 @@ export function exportAnalysisToPdf({
     }
   }
 
-  const completionPct = activeTasks.length > 0 ? Math.round((totalFinished / activeTasks.length) * 100) : 100;
+  const completionPct = activeTasks.length > 0 ? Math.round((totalFinished / activeTasks.length) * 100) : 0;
 
   // Build high-resolution print window
   const printWindow = window.open('', '_blank');
@@ -248,7 +252,7 @@ export function exportAnalysisToPdf({
         const { isFinished } = isTaskQualifyingFinished(dt, statuses, dept.slug);
         if (isFinished) dFinished++;
       }
-      const pct = deptTasks.length > 0 ? Math.round((dFinished / deptTasks.length) * 100) : 100;
+      const pct = deptTasks.length > 0 ? Math.round((dFinished / deptTasks.length) * 100) : 0;
       return `
         <tr>
           <td style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0; font-weight: 600;">${dept.name}</td>
@@ -290,21 +294,26 @@ export function exportAnalysisToPdf({
       let onTime = 0;
       let delayed = 0;
       let finished = 0;
+      let overdue = 0;
       for (const dt of deptTasks) {
         const timing = evaluateTaskTiming(dt, statuses, dept.slug);
         if (timing.isFinished) {
           finished++;
           if (timing.isOnTime) onTime++;
           if (timing.isDelayed) delayed++;
+        } else if (timing.isOverdue) {
+          overdue++;
         }
       }
-      const pace = finished > 0 ? Math.round((onTime / finished) * 100) : 100;
+      const evaluated = finished + overdue;
+      const pace = evaluated > 0 ? Math.round((onTime / evaluated) * 100) : 0;
       return `
         <tr>
           <td style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0; font-weight: 600;">${dept.name}</td>
           <td style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0; text-align: center;">${finished}</td>
           <td style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0; text-align: center; color: #059669; font-weight: 700;">${onTime}</td>
           <td style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0; text-align: center; color: #e11d48; font-weight: 700;">${delayed}</td>
+          <td style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0; text-align: center; color: #d97706; font-weight: 700;">${overdue}</td>
           <td style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0; text-align: center; font-weight: 700;">${pace}%</td>
         </tr>
       `;
@@ -391,6 +400,7 @@ export function exportAnalysisToPdf({
               <th style="text-align: center;">Finished Deliveries</th>
               <th style="text-align: center;">On-Time Completed</th>
               <th style="text-align: center;">Delayed Completed</th>
+              <th style="text-align: center;">Overdue Pending</th>
               <th style="text-align: center;">On-Time Reliability</th>
             </tr>
           </thead>
@@ -448,7 +458,6 @@ export function exportAnalysisToPdf({
   printWindow.document.write(htmlContent);
   printWindow.document.close();
 }
-
 /**
  * Exports Dashboard Overview to PDF
  */
@@ -625,7 +634,6 @@ export function exportTasksToPdf(
   printWindow.document.write(htmlContent);
   printWindow.document.close();
 }
-
 /**
  * Exports Audit Activity Logs to Excel (CSV)
  */
@@ -757,7 +765,6 @@ export function exportAuditLogsToPdf(logs: any[]) {
   printWindow.document.write(htmlContent);
   printWindow.document.close();
 }
-
 
 // =============================================================================
 // FINANCIAL WORKSPACE EXPORTS (LEDGER, DONATIONS, WHERE MONEY IS)
@@ -926,7 +933,6 @@ export function exportLedgerToPdf(
   printWindow.document.write(htmlContent);
   printWindow.document.close();
 }
-
 export function exportStudentDonationsToExcel(donations: StudentDonation[]) {
   const rows: (string | number)[][] = [
     ['CHROMADIARIES FINANCIAL WORKSPACE - STUDENT DONATIONS CONTROL'],
@@ -1103,7 +1109,6 @@ export function exportStudentDonationsToPdf(donations: StudentDonation[]) {
   printWindow.document.write(htmlContent);
   printWindow.document.close();
 }
-
 /**
  * Prints an official ChromaDiaries donation receipt for a single student
  */
@@ -1228,7 +1233,6 @@ export function exportSingleStudentReceiptPdf(student: StudentDonation) {
   printWindow.document.write(htmlContent);
   printWindow.document.close();
 }
-
 /**
  * Prints all receipts in a consolidated printable multi-voucher document
  */
@@ -1324,6 +1328,678 @@ export function exportAllStudentReceiptsPdf(donations: StudentDonation[], title 
             <div style="border-top: 1.5px solid #0f172a; padding-top: 4px; font-size: 11px; font-weight: 700; color: #0f172a;">Naseef Ugrapuram</div>
             <div style="font-size: 9px; font-weight: 600; color: #334155;">General Manager (GM)</div>
             <div style="font-size: 8px; color: #64748b;">Authorized Signatory • Campaign Oversight</div>
+          </div>
+        </div>
+        <script>
+          window.onload = function() { window.print(); };
+        </script>
+      </body>
+    </html>
+  `;
+
+  printWindow.document.open();
+  printWindow.document.write(htmlContent);
+  printWindow.document.close();
+}
+
+// =============================================================================
+// DEBT & CREDIT PRINT STATEMENTS, INVOICES & EXCEL EXPORTS (GROUPED BY TYPE)
+// =============================================================================
+
+function escapeHtml(val: unknown): string {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function getDebtInvoiceNo(entry: DebtEntry, fallbackIndex = 1): string {
+  const prefix = entry.status === 'Credit' ? 'INV-CRD' : 'INV-DEBT';
+  const typeCode = ((entry.type || 'GEN').replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 4)) || 'GEN';
+  const num = String(entry.serial_no ?? fallbackIndex).padStart(3, '0');
+  return `${prefix}-${typeCode}-${num}`;
+}
+
+function getGroupInvoiceNo(typeName: string): string {
+  const typeCode = ((typeName || 'GEN').replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 6)) || 'GEN';
+  return `INV-${typeCode}-${format(new Date(), 'yyyyMMdd')}`;
+}
+
+/**
+ * Exports Debt & Credit records (grouped by Type) to Excel / CSV
+ */
+export function exportDebtsToExcel(debts: DebtEntry[], label = 'All_Types') {
+  const rows: (string | number)[][] = [];
+  rows.push(['CHROMADIARIES - DEBT & CREDIT REGISTER']);
+  rows.push(['Category / Scope', label]);
+  rows.push(['Generated On', format(new Date(), 'yyyy-MM-dd HH:mm:ss')]);
+  rows.push([]);
+  rows.push(['N.o', 'Type', 'Name', 'Amount (₹)', 'Paid (₹)', 'Balance (₹)', 'Status', 'Payment State']);
+
+  let totalAmount = 0;
+  let totalPaid = 0;
+  let totalBalance = 0;
+  let totalDebtBal = 0;
+  let totalCreditBal = 0;
+
+  const grouped = new Map<string, DebtEntry[]>();
+  for (const d of debts) {
+    const key = (d.type || '').trim() || 'Uncategorized';
+    if (!grouped.has(key)) grouped.set(key, []);
+    grouped.get(key)!.push(d);
+  }
+
+  let idx = 0;
+  for (const [typeName, items] of grouped.entries()) {
+    for (const d of items) {
+      idx++;
+      const amt = Math.max(0, Number(d.amount) || 0);
+      const pd = Math.max(0, Number(d.paid) || 0);
+      const bal = Math.max(0, d.balance !== undefined ? Number(d.balance) : amt - pd);
+      totalAmount += amt;
+      totalPaid += pd;
+      totalBalance += bal;
+      if (d.status === 'Credit') totalCreditBal += bal;
+      else totalDebtBal += bal;
+
+      const payState = bal <= 0 ? 'Cleared' : pd > 0 ? 'Partially Paid' : 'Pending';
+      rows.push([d.serial_no ?? idx, typeName, d.name, amt, pd, bal, d.status, payState]);
+    }
+  }
+
+  rows.push([]);
+  rows.push(['', '', 'TOTAL AMOUNT', totalAmount, '', '', '', '']);
+  rows.push(['', '', 'TOTAL PAID', '', totalPaid, '', '', '']);
+  rows.push(['', '', 'TOTAL PENDING BALANCE', '', '', totalBalance, '', '']);
+  rows.push(['', '', 'PENDING DEBT BALANCE', '', '', totalDebtBal, 'Debt', '']);
+  rows.push(['', '', 'PENDING CREDIT BALANCE', '', '', totalCreditBal, 'Credit', '']);
+
+  const safeLabel = label.replace(/[^a-zA-Z0-9_-]/g, '_');
+  downloadExcelCsv(`ChromaDiaries_Debt_Register_${safeLabel}_${format(new Date(), 'yyyy-MM-dd')}`, rows);
+}
+
+/**
+ * Prints a clean A4 Debt & Credit Statement grouped by Type
+ */
+export function exportDebtsGroupedByTypePdf(
+  debts: DebtEntry[],
+  title = 'Debt & Credit Statement by Type',
+  subtitle = 'Official Organization Debt & Credit Account Register'
+) {
+  const printWindow = window.open('', '_blank');
+  if (!printWindow) {
+    alert('Please allow popups to print the Debt & Credit statement.');
+    return;
+  }
+
+  const groupMap = new Map<string, DebtEntry[]>();
+  for (const d of debts) {
+    const key = (d.type || '').trim() || 'Uncategorized';
+    if (!groupMap.has(key)) groupMap.set(key, []);
+    groupMap.get(key)!.push(d);
+  }
+
+  let totalDebtAmt = 0;
+  let totalCreditAmt = 0;
+  let totalPaid = 0;
+  let totalBal = 0;
+
+  for (const d of debts) {
+    const amt = Math.max(0, Number(d.amount) || 0);
+    const pd = Math.max(0, Number(d.paid) || 0);
+    const bal = Math.max(0, d.balance !== undefined ? Number(d.balance) : amt - pd);
+    totalPaid += pd;
+    totalBal += bal;
+    if (d.status === 'Credit') totalCreditAmt += amt;
+    else totalDebtAmt += amt;
+  }
+
+  const sectionsHtml = Array.from(groupMap.entries())
+    .map(([typeName, items]) => {
+      let gAmt = 0;
+      let gPaid = 0;
+      let gBal = 0;
+      const rowsHtml = items
+        .map((item, idx) => {
+          const amt = Math.max(0, Number(item.amount) || 0);
+          const pd = Math.max(0, Number(item.paid) || 0);
+          const bal = Math.max(0, item.balance !== undefined ? Number(item.balance) : amt - pd);
+          gAmt += amt;
+          gPaid += pd;
+          gBal += bal;
+          const isCredit = item.status === 'Credit';
+          const isCleared = bal <= 0;
+
+          return `
+            <tr>
+              <td style="padding: 7px 10px; border-bottom: 1px solid #e2e8f0; font-family: monospace; color: #64748b; font-weight: 700;">${item.serial_no ?? idx + 1}</td>
+              <td style="padding: 7px 10px; border-bottom: 1px solid #e2e8f0; font-weight: 700; color: #0f172a;">${escapeHtml(item.name)}</td>
+              <td style="padding: 7px 10px; border-bottom: 1px solid #e2e8f0; text-align: right; font-family: monospace; font-weight: 700;">₹${amt.toLocaleString('en-IN')}</td>
+              <td style="padding: 7px 10px; border-bottom: 1px solid #e2e8f0; text-align: right; font-family: monospace; font-weight: 700; color: #059669;">${pd > 0 ? '₹' + pd.toLocaleString('en-IN') : '—'}</td>
+              <td style="padding: 7px 10px; border-bottom: 1px solid #e2e8f0; text-align: right; font-family: monospace; font-weight: 800; color: ${isCleared ? '#059669' : '#e11d48'};">₹${bal.toLocaleString('en-IN')}</td>
+              <td style="padding: 7px 10px; border-bottom: 1px solid #e2e8f0; text-align: center;">
+                <span style="display: inline-block; padding: 2px 8px; border-radius: 12px; font-size: 9px; font-weight: 800; text-transform: uppercase; background: ${isCredit ? '#d1fae5' : '#ffe4e6'}; color: ${isCredit ? '#065f46' : '#be123c'};">
+                  ${isCredit ? 'Credit' : 'Debt'}
+                </span>
+              </td>
+            </tr>
+          `;
+        })
+        .join('');
+
+      return `
+        <div style="margin-bottom: 18px; page-break-inside: avoid; border: 1px solid #cbd5e1; border-radius: 10px; overflow: hidden;">
+          <div style="background: #f1f5f9; padding: 9px 14px; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;">
+            <div>
+              <span style="font-size: 13px; font-weight: 800; color: #0f172a;">${escapeHtml(typeName)}</span>
+              <span style="font-size: 10px; color: #64748b; margin-left: 8px;">(${items.length} ${items.length === 1 ? 'record' : 'records'})</span>
+            </div>
+            <div style="font-size: 10px; font-weight: 700; color: #334155;">
+              Amount: ₹${gAmt.toLocaleString('en-IN')} &nbsp;|&nbsp;
+              <span style="color: #059669;">Paid: ₹${gPaid.toLocaleString('en-IN')}</span> &nbsp;|&nbsp;
+              <span style="color: ${gBal > 0 ? '#e11d48' : '#059669'};">Balance: ₹${gBal.toLocaleString('en-IN')}</span>
+            </div>
+          </div>
+          <table style="width: 100%; border-collapse: collapse; margin: 0;">
+            <thead>
+              <tr>
+                <th style="background: #1e293b; color: #fff; padding: 7px 10px; text-align: left; font-size: 9px; text-transform: uppercase; width: 48px;">N.o</th>
+                <th style="background: #1e293b; color: #fff; padding: 7px 10px; text-align: left; font-size: 9px; text-transform: uppercase;">Name</th>
+                <th style="background: #1e293b; color: #fff; padding: 7px 10px; text-align: right; font-size: 9px; text-transform: uppercase;">Amount (₹)</th>
+                <th style="background: #1e293b; color: #fff; padding: 7px 10px; text-align: right; font-size: 9px; text-transform: uppercase;">Paid (₹)</th>
+                <th style="background: #1e293b; color: #fff; padding: 7px 10px; text-align: right; font-size: 9px; text-transform: uppercase;">Balance (₹)</th>
+                <th style="background: #1e293b; color: #fff; padding: 7px 10px; text-align: center; font-size: 9px; text-transform: uppercase; width: 80px;">Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rowsHtml}
+            </tbody>
+            <tfoot>
+              <tr style="background: #f8fafc; font-weight: 800;">
+                <td colspan="2" style="padding: 8px 10px; text-align: right; font-size: 10px; text-transform: uppercase; color: #475569;">${escapeHtml(typeName)} Subtotal</td>
+                <td style="padding: 8px 10px; text-align: right; font-family: monospace;">₹${gAmt.toLocaleString('en-IN')}</td>
+                <td style="padding: 8px 10px; text-align: right; font-family: monospace; color: #059669;">₹${gPaid.toLocaleString('en-IN')}</td>
+                <td style="padding: 8px 10px; text-align: right; font-family: monospace; color: ${gBal > 0 ? '#e11d48' : '#059669'};">₹${gBal.toLocaleString('en-IN')}</td>
+                <td></td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      `;
+    })
+    .join('');
+
+  const htmlContent = `
+    <!DOCTYPE html>
+    <html>
+      <head>
+        <title>${escapeHtml(title)} - ChromaDiaries</title>
+        <style>
+          @page { size: A4 portrait; margin: 12mm; }
+          body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #1e293b; margin: 0; padding: 14px; font-size: 11px; }
+          .header { border-bottom: 3px solid #0f172a; padding-bottom: 10px; margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center; }
+          .title { font-size: 19px; font-weight: 800; color: #0f172a; }
+          .summary-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 18px; }
+          .summary-card { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px 12px; text-align: center; }
+          .summary-lbl { font-size: 9px; font-weight: 700; text-transform: uppercase; color: #64748b; }
+          .summary-val { font-size: 16px; font-weight: 800; margin-top: 3px; }
+        </style>
+      </head>
+      <body>
+        <div class="header">
+          <div style="display: flex; align-items: center; gap: 14px;">
+            <img src="${CHROMA_LOGO_BASE64}" alt="ChromaDiaries" style="height: 46px; max-width: 170px; object-fit: contain;" />
+            <div>
+              <div class="title">${escapeHtml(title)}</div>
+              <div style="font-size: 11px; color: #64748b; margin-top: 2px;">${escapeHtml(subtitle)}</div>
+            </div>
+          </div>
+          <div style="text-align: right; font-size: 10px; color: #64748b;">
+            <div>Printed: <strong>${format(new Date(), 'dd MMM yyyy, HH:mm')}</strong></div>
+            <div>Records: <strong>${debts.length}</strong> · Groups: <strong>${groupMap.size}</strong></div>
+            <div>www.chromadiaries.in</div>
+          </div>
+        </div>
+
+        <div class="summary-grid">
+          <div class="summary-card">
+            <div class="summary-lbl">Total Debt</div>
+            <div class="summary-val" style="color: #e11d48;">₹${totalDebtAmt.toLocaleString('en-IN')}</div>
+          </div>
+          <div class="summary-card">
+            <div class="summary-lbl">Total Credit</div>
+            <div class="summary-val" style="color: #059669;">₹${totalCreditAmt.toLocaleString('en-IN')}</div>
+          </div>
+          <div class="summary-card">
+            <div class="summary-lbl">Total Paid</div>
+            <div class="summary-val" style="color: #0284c7;">₹${totalPaid.toLocaleString('en-IN')}</div>
+          </div>
+          <div class="summary-card">
+            <div class="summary-lbl">Pending Balance</div>
+            <div class="summary-val" style="color: #d97706;">₹${totalBal.toLocaleString('en-IN')}</div>
+          </div>
+        </div>
+
+        ${sectionsHtml}
+
+        <div style="margin-top: 26px; padding-top: 12px; border-top: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: flex-end; page-break-inside: avoid;">
+          <div style="font-size: 9px; color: #94a3b8;">
+            <div>ChromaDiaries Financial Department • Debt & Credit Statement</div>
+            <div>Computer Generated Official Document • www.chromadiaries.in</div>
+          </div>
+          <div style="text-align: center; min-width: 180px;">
+            <img src="${GM_SIGN_BASE64}" alt="GM Signature" style="height: 50px; max-width: 155px; object-fit: contain; margin: 0 auto 4px auto; display: block;" />
+            <div style="border-top: 1.5px solid #0f172a; padding-top: 4px; font-size: 11px; font-weight: 700; color: #0f172a;">Naseef Ugrapuram</div>
+            <div style="font-size: 9px; font-weight: 600; color: #334155;">General Manager (GM)</div>
+            <div style="font-size: 8px; color: #64748b;">Authorized Signatory • Finance Control</div>
+          </div>
+        </div>
+
+        <script>
+          window.onload = function() { window.print(); };
+        </script>
+      </body>
+    </html>
+  `;
+
+  printWindow.document.open();
+  printWindow.document.write(htmlContent);
+  printWindow.document.close();
+}
+
+/**
+ * Prints an Official Consolidated Invoice for a specific Debt/Credit Type group (e.g. "Book Due")
+ */
+export function exportDebtGroupInvoicePdf(typeName: string, items: DebtEntry[]) {
+  const printWindow = window.open('', '_blank');
+  if (!printWindow) {
+    alert('Please allow popups to print the Debt Type Invoice.');
+    return;
+  }
+
+  let totalAmount = 0;
+  let totalPaid = 0;
+  let totalBalance = 0;
+
+  const rowsHtml = items
+    .map((item, idx) => {
+      const amt = Math.max(0, Number(item.amount) || 0);
+      const pd = Math.max(0, Number(item.paid) || 0);
+      const bal = Math.max(0, item.balance !== undefined ? Number(item.balance) : amt - pd);
+      totalAmount += amt;
+      totalPaid += pd;
+      totalBalance += bal;
+      const isCredit = item.status === 'Credit';
+      const isCleared = bal <= 0;
+
+      return `
+        <tr>
+          <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-family: monospace; color: #64748b; font-weight: 700;">${item.serial_no ?? idx + 1}</td>
+          <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-weight: 700; color: #0f172a;">${escapeHtml(item.name)}</td>
+          <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; text-align: center;">
+            <span style="display: inline-block; padding: 2px 8px; border-radius: 12px; font-size: 9px; font-weight: 800; text-transform: uppercase; background: ${isCredit ? '#d1fae5' : '#ffe4e6'}; color: ${isCredit ? '#065f46' : '#be123c'};">
+              ${isCredit ? 'Credit' : 'Debt'}
+            </span>
+          </td>
+          <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; text-align: right; font-family: monospace; font-weight: 700;">₹${amt.toLocaleString('en-IN')}</td>
+          <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; text-align: right; font-family: monospace; font-weight: 700; color: #059669;">₹${pd.toLocaleString('en-IN')}</td>
+          <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; text-align: right; font-family: monospace; font-weight: 800; color: ${isCleared ? '#059669' : '#e11d48'};">₹${bal.toLocaleString('en-IN')}</td>
+        </tr>
+      `;
+    })
+    .join('');
+
+  const invoiceNo = getGroupInvoiceNo(typeName);
+  const isAllCleared = totalBalance <= 0;
+  const isPartiallyPaid = totalPaid > 0 && !isAllCleared;
+  const statusColor = isAllCleared ? '#059669' : isPartiallyPaid ? '#d97706' : '#e11d48';
+  const statusLabel = isAllCleared ? 'SETTLED / CLEARED' : isPartiallyPaid ? 'PARTIALLY PAID' : 'PAYMENT DUE';
+
+  const htmlContent = `
+    <!DOCTYPE html>
+    <html>
+      <head>
+        <title>Invoice - ${escapeHtml(typeName)} (${invoiceNo})</title>
+        <style>
+          @page { size: A4 portrait; margin: 12mm; }
+          body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; margin: 0; padding: 14px; font-size: 11px; background: #fff; }
+          .invoice-shell { border: 2px solid #0f172a; border-radius: 14px; padding: 22px; }
+          .top-bar { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #e2e8f0; padding-bottom: 14px; margin-bottom: 16px; }
+          .inv-badge { background: #0f172a; color: #fff; padding: 5px 14px; border-radius: 8px; font-size: 12px; font-weight: 800; letter-spacing: 0.5px; text-transform: uppercase; display: inline-block; }
+          .meta-grid { display: grid; grid-template-columns: 1.5fr 1fr; gap: 14px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 10px; padding: 12px 16px; margin-bottom: 16px; }
+          table { width: 100%; border-collapse: collapse; margin-bottom: 16px; }
+          th { background: #0f172a; color: #fff; padding: 8px 10px; font-size: 10px; text-transform: uppercase; text-align: left; }
+          th.right { text-align: right; }
+          th.center { text-align: center; }
+          .totals-wrap { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-top: 10px; }
+          .totals-box { min-width: 240px; border: 1.5px solid #cbd5e1; border-radius: 10px; overflow: hidden; }
+          .totals-row { display: flex; justify-content: space-between; padding: 7px 12px; border-bottom: 1px solid #e2e8f0; font-size: 11px; }
+          .totals-row.grand { background: #0f172a; color: #fff; border-bottom: none; font-size: 13px; font-weight: 800; }
+        </style>
+      </head>
+      <body>
+        <div class="invoice-shell">
+          <div class="top-bar">
+            <div style="display: flex; align-items: center; gap: 14px;">
+              <img src="${CHROMA_LOGO_BASE64}" alt="ChromaDiaries" style="height: 48px; max-width: 170px; object-fit: contain;" />
+              <div>
+                <div style="font-size: 20px; font-weight: 900; color: #059669; letter-spacing: -0.4px;">ChromaDiaries</div>
+                <div style="font-size: 10px; color: #64748b; font-weight: 600;">Financial Department • Official Debt & Credit Invoice</div>
+                <div style="font-size: 10px; color: #64748b;">www.chromadiaries.in</div>
+              </div>
+            </div>
+            <div style="text-align: right;">
+              <div class="inv-badge">INVOICE</div>
+              <div style="font-family: monospace; font-weight: 800; font-size: 12px; margin-top: 6px;">${invoiceNo}</div>
+              <div style="font-size: 10px; color: #64748b; margin-top: 2px;">Issue Date: <strong>${format(new Date(), 'dd-MM-yyyy')}</strong></div>
+            </div>
+          </div>
+
+          <div class="meta-grid">
+            <div>
+              <div style="font-size: 9px; text-transform: uppercase; font-weight: 700; color: #64748b;">Invoice Category / Debt Type</div>
+              <div style="font-size: 16px; font-weight: 900; color: #0f172a; margin-top: 2px;">${escapeHtml(typeName)}</div>
+              <div style="font-size: 10px; color: #475569; margin-top: 3px;">Consolidated statement of ${items.length} ${items.length === 1 ? 'account' : 'accounts'} under ${escapeHtml(typeName)}</div>
+            </div>
+            <div style="text-align: right;">
+              <div style="font-size: 9px; text-transform: uppercase; font-weight: 700; color: #64748b;">Settlement Status</div>
+              <div style="margin-top: 4px;">
+                <span style="display: inline-block; padding: 4px 12px; border-radius: 16px; font-size: 10px; font-weight: 800; color: #fff; background: ${statusColor};">
+                  ${statusLabel}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <table>
+            <thead>
+              <tr>
+                <th style="width: 48px;">N.o</th>
+                <th>Account / Name</th>
+                <th class="center" style="width: 80px;">Type</th>
+                <th class="right">Amount (₹)</th>
+                <th class="right">Paid (₹)</th>
+                <th class="right">Balance Due (₹)</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rowsHtml}
+            </tbody>
+          </table>
+
+          <div class="totals-wrap" style="page-break-inside: avoid;">
+            <div style="flex: 1; font-size: 10px; color: #64748b; line-height: 1.5;">
+              <strong style="color: #0f172a; display: block; margin-bottom: 4px;">Notes & Payment Instructions:</strong>
+              This is an official ChromaDiaries category invoice generated from verified financial records. Please quote invoice number <strong>${invoiceNo}</strong> when settling pending balances.
+            </div>
+            <div class="totals-box">
+              <div class="totals-row">
+                <span style="color: #64748b; font-weight: 600;">Total Billed Amount</span>
+                <strong style="font-family: monospace;">₹${totalAmount.toLocaleString('en-IN')}</strong>
+              </div>
+              <div class="totals-row">
+                <span style="color: #64748b; font-weight: 600;">Total Amount Paid</span>
+                <strong style="font-family: monospace; color: #059669;">₹${totalPaid.toLocaleString('en-IN')}</strong>
+              </div>
+              <div class="totals-row grand">
+                <span>Balance Due</span>
+                <span style="font-family: monospace;">₹${totalBalance.toLocaleString('en-IN')}</span>
+              </div>
+            </div>
+          </div>
+
+          <div style="margin-top: 28px; padding-top: 14px; border-top: 1px dashed #cbd5e1; display: flex; justify-content: space-between; align-items: flex-end; page-break-inside: avoid;">
+            <div style="font-size: 9px; color: #94a3b8;">
+              Verified ChromaDiaries Computer Generated Invoice • www.chromadiaries.in
+            </div>
+            <div style="text-align: center; min-width: 175px;">
+              <img src="${GM_SIGN_BASE64}" alt="GM Signature" style="height: 48px; max-width: 150px; object-fit: contain; margin: 0 auto 3px auto; display: block;" />
+              <div style="border-top: 1.5px solid #0f172a; padding-top: 4px; font-size: 11px; font-weight: 700; color: #0f172a;">Naseef Ugrapuram</div>
+              <div style="font-size: 9px; font-weight: 600; color: #334155;">General Manager (GM)</div>
+              <div style="font-size: 8px; color: #64748b;">Authorized Signatory • ChromaDiaries</div>
+            </div>
+          </div>
+        </div>
+
+        <script>
+          window.onload = function() { window.print(); };
+        </script>
+      </body>
+    </html>
+  `;
+
+  printWindow.document.open();
+  printWindow.document.write(htmlContent);
+  printWindow.document.close();
+}
+
+/**
+ * Prints an Official Individual Invoice for a single Debt/Credit entry
+ */
+export function exportSingleDebtInvoicePdf(entry: DebtEntry) {
+  const printWindow = window.open('', '_blank');
+  if (!printWindow) {
+    alert('Please allow popups to print the invoice PDF.');
+    return;
+  }
+
+  const amt = Math.max(0, Number(entry.amount) || 0);
+  const pd = Math.max(0, Number(entry.paid) || 0);
+  const bal = Math.max(0, entry.balance !== undefined ? Number(entry.balance) : amt - pd);
+  const isCleared = bal <= 0;
+  const isPartial = pd > 0 && !isCleared;
+  const isCredit = entry.status === 'Credit';
+  const statusColor = isCleared ? '#059669' : isPartial ? '#d97706' : '#e11d48';
+  const statusLabel = isCleared ? 'CLEARED / PAID' : isPartial ? 'PARTIALLY PAID' : 'PENDING DUE';
+  const invoiceNo = getDebtInvoiceNo(entry);
+  const typeLabel = (entry.type || '').trim() || 'Uncategorized';
+
+  const htmlContent = `
+    <!DOCTYPE html>
+    <html>
+      <head>
+        <title>Invoice ${invoiceNo} - ${escapeHtml(entry.name)}</title>
+        <style>
+          @page { size: A5 landscape; margin: 10mm; }
+          body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; margin: 0; padding: 18px; background: #fff; }
+          .invoice-box { border: 2px solid #0f172a; border-radius: 12px; padding: 22px; background: #fafafa; }
+          .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #e2e8f0; padding-bottom: 12px; margin-bottom: 16px; }
+          .logo-title { font-size: 20px; font-weight: 800; color: #059669; letter-spacing: -0.4px; }
+          .subtitle { font-size: 11px; color: #64748b; font-weight: 500; }
+          .inv-tag { background: #0f172a; color: #fff; padding: 4px 12px; border-radius: 6px; font-size: 11px; font-weight: 700; font-family: monospace; }
+          .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 18px; }
+          .field-lbl { font-size: 10px; font-weight: 700; text-transform: uppercase; color: #64748b; margin-bottom: 3px; }
+          .field-val { font-size: 14px; font-weight: 700; color: #0f172a; }
+          .amount-box { background: #ffffff; border: 1.5px solid #cbd5e1; border-radius: 10px; padding: 14px; display: grid; grid-template-columns: repeat(3, 1fr); text-align: center; gap: 10px; margin-bottom: 18px; }
+          .status-badge { display: inline-block; padding: 5px 12px; border-radius: 20px; font-size: 11px; font-weight: 800; color: #fff; background: ${statusColor}; }
+          .footer { display: flex; justify-content: space-between; align-items: flex-end; padding-top: 12px; border-top: 1px dashed #cbd5e1; }
+          .sign-line { border-top: 1.5px solid #0f172a; width: 170px; padding-top: 3px; text-align: center; font-size: 10px; font-weight: 700; }
+        </style>
+      </head>
+      <body>
+        <div class="invoice-box">
+          <div class="header">
+            <div style="display: flex; align-items: center; gap: 12px;">
+              <img src="${CHROMA_LOGO_BASE64}" alt="ChromaDiaries" style="height: 44px; max-width: 160px; object-fit: contain;" />
+              <div>
+                <div class="logo-title">ChromaDiaries</div>
+                <div class="subtitle">Financial Department • Official ${isCredit ? 'Credit' : 'Debt'} Invoice</div>
+                <div class="subtitle" style="font-weight: 700; color: ${isCredit ? '#059669' : '#be123c'};">Category: ${escapeHtml(typeLabel)}</div>
+              </div>
+            </div>
+            <div style="text-align: right;">
+              <div class="inv-tag">${invoiceNo}</div>
+              <div style="font-size: 10px; color: #64748b; margin-top: 6px;">Date: <strong>${format(new Date(), 'dd-MM-yyyy')}</strong></div>
+            </div>
+          </div>
+
+          <div class="grid">
+            <div>
+              <div class="field-lbl">Billed To / Account Name</div>
+              <div class="field-val" style="font-size: 16px;">${escapeHtml(entry.name)}</div>
+            </div>
+            <div>
+              <div class="field-lbl">Debt / Credit Type</div>
+              <div class="field-val">${escapeHtml(typeLabel)}</div>
+            </div>
+            <div>
+              <div class="field-lbl">Record Serial N.o</div>
+              <div class="field-val" style="font-family: monospace;">#${entry.serial_no ?? '—'}</div>
+            </div>
+            <div>
+              <div class="field-lbl">Account Classification</div>
+              <div class="field-val" style="color: ${isCredit ? '#059669' : '#e11d48'};">${isCredit ? 'Credit' : 'Debt'}</div>
+            </div>
+          </div>
+
+          <div class="amount-box">
+            <div>
+              <div class="field-lbl">Total Amount</div>
+              <div class="field-val" style="color: #0f172a; font-size: 16px;">₹${amt.toLocaleString('en-IN')}</div>
+            </div>
+            <div>
+              <div class="field-lbl">Paid Amount</div>
+              <div class="field-val" style="color: #059669; font-size: 16px;">₹${pd.toLocaleString('en-IN')}</div>
+            </div>
+            <div>
+              <div class="field-lbl">Balance Due</div>
+              <div class="field-val" style="color: ${bal > 0 ? '#e11d48' : '#059669'}; font-size: 18px;">
+                ${bal > 0 ? '₹' + bal.toLocaleString('en-IN') : '₹0 (Cleared)'}
+              </div>
+            </div>
+          </div>
+
+          <div class="footer">
+            <div>
+              <div class="status-badge">${statusLabel}</div>
+              <div style="font-size: 9px; color: #94a3b8; margin-top: 6px;">
+                Verified ChromaDiaries Computer Generated Invoice • www.chromadiaries.in
+              </div>
+            </div>
+            <div style="text-align: center;">
+              <img src="${GM_SIGN_BASE64}" alt="GM Signature" style="height: 46px; max-width: 145px; object-fit: contain; margin: 0 auto 2px auto; display: block;" />
+              <div class="sign-line">
+                Naseef Ugrapuram<br>
+                <span style="font-size: 9px; font-weight: 600; color: #334155;">General Manager (GM)</span><br>
+                <span style="font-size: 8px; color: #64748b;">Authorized Signatory • ChromaDiaries</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <script>
+          window.onload = function() { window.print(); };
+        </script>
+      </body>
+    </html>
+  `;
+
+  printWindow.document.open();
+  printWindow.document.write(htmlContent);
+  printWindow.document.close();
+}
+
+/**
+ * Prints consolidated individual invoice slips for multiple Debt/Credit entries (grouped by Type)
+ */
+export function exportAllDebtInvoicesPdf(debts: DebtEntry[], title = 'Debt & Credit Invoice Slips') {
+  const printWindow = window.open('', '_blank');
+  if (!printWindow) {
+    alert('Please allow popups to print invoices.');
+    return;
+  }
+
+  const slipsHtml = debts
+    .map((entry, idx) => {
+      const amt = Math.max(0, Number(entry.amount) || 0);
+      const pd = Math.max(0, Number(entry.paid) || 0);
+      const bal = Math.max(0, entry.balance !== undefined ? Number(entry.balance) : amt - pd);
+      const isCleared = bal <= 0;
+      const isPartial = pd > 0 && !isCleared;
+      const isCredit = entry.status === 'Credit';
+      const statusColor = isCleared ? '#059669' : isPartial ? '#d97706' : '#e11d48';
+      const statusLabel = isCleared ? 'CLEARED' : isPartial ? 'PARTIAL' : 'PENDING DUE';
+      const invoiceNo = getDebtInvoiceNo(entry, idx + 1);
+      const typeLabel = (entry.type || '').trim() || 'Uncategorized';
+
+      return `
+        <div style="page-break-inside: avoid; border: 1.5px solid #cbd5e1; border-radius: 8px; padding: 12px 16px; margin-bottom: 12px; background: #fff;">
+          <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #e2e8f0; padding-bottom: 6px; margin-bottom: 8px;">
+            <div>
+              <strong style="color: #059669; font-size: 13px;">ChromaDiaries</strong>
+              <span style="font-size: 10px; color: #64748b; margin-left: 8px;">${isCredit ? 'Credit' : 'Debt'} Invoice • <strong>${escapeHtml(typeLabel)}</strong></span>
+            </div>
+            <div style="font-size: 10px; font-family: monospace; font-weight: 700; background: #f1f5f9; padding: 2px 8px; border-radius: 4px;">
+              ${invoiceNo}
+            </div>
+          </div>
+          <div style="display: grid; grid-template-columns: 2fr 1fr 1fr 1fr 1fr; gap: 8px; align-items: center; font-size: 11px;">
+            <div>
+              <div style="font-size: 9px; color: #64748b; text-transform: uppercase;">Account Name</div>
+              <strong>${escapeHtml(entry.name)}</strong>
+              <div style="font-size: 9px; color: #64748b;">N.o: ${entry.serial_no ?? idx + 1} | ${isCredit ? 'Credit' : 'Debt'}</div>
+            </div>
+            <div>
+              <div style="font-size: 9px; color: #64748b; text-transform: uppercase;">Amount</div>
+              <strong>₹${amt.toLocaleString('en-IN')}</strong>
+            </div>
+            <div>
+              <div style="font-size: 9px; color: #64748b; text-transform: uppercase;">Paid</div>
+              <strong style="color: #059669;">₹${pd.toLocaleString('en-IN')}</strong>
+            </div>
+            <div>
+              <div style="font-size: 9px; color: #64748b; text-transform: uppercase;">Balance Due</div>
+              <strong style="color: ${bal > 0 ? '#e11d48' : '#059669'};">₹${bal.toLocaleString('en-IN')}</strong>
+            </div>
+            <div style="text-align: right;">
+              <span style="display: inline-block; padding: 3px 8px; border-radius: 12px; font-size: 9px; font-weight: 800; background: ${statusColor}; color: #fff;">
+                ${statusLabel}
+              </span>
+            </div>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  const htmlContent = `
+    <!DOCTYPE html>
+    <html>
+      <head>
+        <title>${escapeHtml(title)}</title>
+        <style>
+          @page { size: A4 portrait; margin: 12mm; }
+          body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; margin: 0; padding: 14px; }
+          .header { border-bottom: 2px solid #0f172a; padding-bottom: 8px; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: center; }
+        </style>
+      </head>
+      <body>
+        <div class="header">
+          <div style="display: flex; align-items: center; gap: 14px;">
+            <img src="${CHROMA_LOGO_BASE64}" alt="ChromaDiaries" style="height: 44px; max-width: 170px; object-fit: contain;" />
+            <div>
+              <h2 style="margin: 0; color: #0f172a; font-size: 18px;">${escapeHtml(title)}</h2>
+              <div style="font-size: 10px; color: #64748b;">Official Debt & Credit Invoice Slips (${debts.length} ${debts.length === 1 ? 'Invoice' : 'Invoices'})</div>
+            </div>
+          </div>
+          <div style="text-align: right; font-size: 10px; color: #64748b;">
+            <div>Printed: ${format(new Date(), 'dd-MM-yyyy HH:mm')}</div>
+            <div>www.chromadiaries.in</div>
+          </div>
+        </div>
+        ${slipsHtml}
+        <div style="margin-top: 24px; padding-top: 12px; border-top: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: flex-end; page-break-inside: avoid;">
+          <div style="font-size: 10px; color: #94a3b8;">
+            <div>ChromaDiaries Financial Department • Verified Invoice Slips</div>
+            <div>www.chromadiaries.in</div>
+          </div>
+          <div style="text-align: center; min-width: 180px;">
+            <img src="${GM_SIGN_BASE64}" alt="GM Signature" style="height: 48px; max-width: 150px; object-fit: contain; margin: 0 auto 4px auto; display: block;" />
+            <div style="border-top: 1.5px solid #0f172a; padding-top: 4px; font-size: 11px; font-weight: 700; color: #0f172a;">Naseef Ugrapuram</div>
+            <div style="font-size: 9px; font-weight: 600; color: #334155;">General Manager (GM)</div>
+            <div style="font-size: 8px; color: #64748b;">Authorized Signatory • Finance Control</div>
           </div>
         </div>
         <script>

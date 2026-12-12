@@ -1,6 +1,6 @@
 'use client';
 
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo } from 'react';
 import { Profile, SystemRole } from '@/types/database';
 import { INITIAL_PROFILES } from '@/lib/mock/initial-data';
 import { createClient, isSupabaseConfigured } from '@/lib/supabase/client';
@@ -16,6 +16,8 @@ interface UserAccount extends Profile {
 interface AuthContextType {
   user: Profile | null;
   role: SystemRole;
+  isLoading: boolean;
+  isLoggingOut: boolean;
   isLiveSupabase: boolean;
   allProfiles: Profile[];
   login: (usernameOrEmail: string, password?: string) => Promise<{ error?: string }>;
@@ -63,6 +65,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [profiles, setProfiles] = useState<UserAccount[]>([]);
   const [currentUser, setCurrentUser] = useState<Profile | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
 
   // Initialize accounts and check existing login
   useEffect(() => {
@@ -177,14 +180,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setIsLoading(false);
   }, []);
 
-  // Route protection: If unauthenticated, redirect to /login
+  // Route protection & instant route prefetching
   useEffect(() => {
-    if (!isLoading) {
-      if (!currentUser && pathname !== '/login') {
-        router.push('/login');
+    if (pathname === '/login') {
+      if (isLoggingOut) setIsLoggingOut(false);
+      router.prefetch('/');
+      if (!isLoading && currentUser) {
+        router.replace('/');
       }
+      return;
     }
-  }, [currentUser, pathname, isLoading, router]);
+
+    router.prefetch('/login');
+    if (!isLoading && !currentUser) {
+      router.replace('/login');
+    }
+  }, [currentUser, pathname, isLoading, isLoggingOut, router]);
 
   const login = async (usernameOrEmail: string, password?: string): Promise<{ error?: string }> => {
     const term = usernameOrEmail.trim().toLowerCase();
@@ -229,11 +240,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       });
     } catch {}
 
-    router.push('/');
+    setIsLoggingOut(false);
+    router.replace('/');
     return {};
   };
 
   const logout = () => {
+    setIsLoggingOut(true);
     setCurrentUser(null);
     if (typeof window !== 'undefined') {
       try {
@@ -542,13 +555,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return { success: true, password: target.password || 'admin@123' };
   };
 
+  const safeProfiles = useMemo(
+    () => profiles.map(({ password: _, ...p }) => p),
+    [profiles]
+  );
+
   return (
     <AuthContext.Provider
       value={{
         user: currentUser,
         role: currentUser?.system_role || 'member',
+        isLoading,
+        isLoggingOut,
         isLiveSupabase: isSupabaseConfigured(),
-        allProfiles: profiles.map(({ password: _, ...p }) => p),
+        allProfiles: safeProfiles,
         login,
         logout,
         createAccount,

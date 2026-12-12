@@ -14,7 +14,8 @@ import { EditTaskModal } from '@/components/tasks/edit-task-modal';
 import { DeleteTaskModal } from '@/components/tasks/delete-task-modal';
 import { BulkImportModal } from '@/components/tasks/bulk-import-modal';
 import { UserAvatar } from '@/components/common/user-avatar';
-import { exportTasksToCSV, downloadExcelCsv } from '@/lib/services/export-service';
+import { exportTasksToCSV, downloadExcelCsv, exportTasksWithLogsToCSV, exportTasksWithLogsToPdf } from '@/lib/services/export-service';
+import { ExportOptionsMenu } from '@/components/common/export-options-menu';
 import { CHROMA_LOGO_BASE64, GM_SIGN_BASE64 } from '@/lib/assets/brand-assets';
 import {
   Layers,
@@ -45,6 +46,7 @@ export default function TasksOversightPage() {
     tasks,
     statuses,
     departments,
+    activityLogs,
     updateTask,
     deleteTask,
     toggleTaskPause,
@@ -360,6 +362,22 @@ export default function TasksOversightPage() {
     downloadExcelCsv(`ChromaDiaries_Task_Oversight_${format(new Date(), 'yyyy-MM-dd')}`, rows);
   };
 
+  const handleExportPdfWithLogs = () => {
+    const scopeName =
+      selectedDeptId === 'all'
+        ? 'All Departments Oversight'
+        : departments.find((d) => d.id === selectedDeptId)?.name || 'Task Oversight';
+    exportTasksWithLogsToPdf(filteredTasks, statuses, allProfiles, activityLogs, scopeName, departments);
+  };
+
+  const handleExportCsvWithLogs = () => {
+    const scopeName =
+      selectedDeptId === 'all'
+        ? 'All_Departments_Oversight'
+        : departments.find((d) => d.id === selectedDeptId)?.name || 'Task_Oversight';
+    exportTasksWithLogsToCSV(filteredTasks, statuses, allProfiles, activityLogs, scopeName, departments);
+  };
+
   return (
     <div className="p-6 md:p-8 space-y-7 max-w-7xl mx-auto">
       {/* Header & Controls */}
@@ -387,23 +405,14 @@ export default function TasksOversightPage() {
             <span>Bulk Add via Excel</span>
           </button>
 
-          <button
-            onClick={handleExportPdf}
-            className="px-3.5 py-2 rounded-xl border border-border bg-card hover:bg-muted text-foreground text-xs font-bold flex items-center gap-1.5 shadow-xs transition-all cursor-pointer"
-            title="Export Task Oversight as PDF"
-          >
-            <Printer className="h-3.5 w-3.5 text-primary" />
-            <span>Export PDF</span>
-          </button>
-
-          <button
-            onClick={handleExportExcel}
-            className="px-3.5 py-2 rounded-xl bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-bold flex items-center gap-1.5 shadow-xs transition-all cursor-pointer"
-            title="Export Task Oversight as Excel / CSV"
-          >
-            <FileSpreadsheet className="h-3.5 w-3.5" />
-            <span>Export Excel</span>
-          </button>
+          <ExportOptionsMenu
+            onNormalPdf={handleExportPdf}
+            onLogsPdf={handleExportPdfWithLogs}
+            onNormalCsv={handleExportExcel}
+            onLogsCsv={handleExportCsvWithLogs}
+            csvLabel="Export CSV"
+            primaryCsv
+          />
         </div>
       </div>
 

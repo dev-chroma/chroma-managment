@@ -1,6 +1,6 @@
 'use client';
 
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import {
   Department,
   TaskStatus,
@@ -54,6 +54,7 @@ import {
 } from '@/lib/mock/initial-data';
 import { useAuth } from './auth-context';
 import { isTaskQualifyingFinished } from '@/lib/services/workload-engine';
+import { getOrderedDepartmentStatuses } from '@/lib/services/status-engine';
 import { createClient, isSupabaseConfigured } from '@/lib/supabase/client';
 import { sortTasksDescending } from '@/lib/utils';
 import { recordAuditLog } from '@/lib/services/audit-service';
@@ -209,7 +210,29 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     }
     return [...INITIAL_TASKS].sort(sortTasksDescending);
   });
-  const [activityLogs, setActivityLogs] = useState<TaskActivityLog[]>([]);
+  const [activityLogs, setActivityLogs] = useState<TaskActivityLog[]>(() => {
+    if (typeof window !== 'undefined') {
+      const stored = localStorage.getItem('chromadiaries_activity_logs');
+      if (stored) {
+        try {
+          const parsed = JSON.parse(stored);
+          if (Array.isArray(parsed)) return parsed;
+        } catch {}
+      }
+    }
+    return [];
+  });
+  const appendActivityLogs = (incoming: TaskActivityLog[]) => {
+    if (!incoming.length) return;
+    setActivityLogs((prev) => {
+      const seen = new Set(incoming.map((l) => l.id));
+      const updated = [...incoming, ...prev.filter((l) => !seen.has(l.id))];
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('chromadiaries_activity_logs', JSON.stringify(updated));
+      }
+      return updated;
+    });
+  };
   const [announcements, setAnnouncements] = useState<Announcement[]>(INITIAL_ANNOUNCEMENTS);
   const [meetings, setMeetings] = useState<Meeting[]>(INITIAL_MEETINGS);
   const [resources, setResources] = useState<ResourceItem[]>(INITIAL_RESOURCES);
@@ -517,56 +540,103 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     return true;
   };
 
-  // Fetch live Supabase data on mount if tables exist
+  const ledgerSyncInFlightRef = useRef<Promise<{ success: boolean; count: number; error?: string }> | null>(null);
+
+  // Fetch live Supabase data in parallel once authenticated (replaces 21 sequential round-trips)
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem('chromadiaries_ledger_entries');
+    }
+
+    if (!user?.id) return;
     if (!isSupabaseConfigured()) return;
     const supabase = createClient();
     if (!supabase) return;
 
+    let isCancelled = false;
+
     const loadLive = async () => {
       try {
-        const { data: deptData, error: deptError } = await supabase.from('departments').select('*');
-        if (!deptError && deptData && deptData.length > 0) {
+        // Tier 1: Core workspace data fetched simultaneously in a single parallel batch
+        const corePromise = Promise.all([
+          supabase.from('departments').select('*'),
+          supabase.from('task_statuses').select('*'),
+          supabase.from('tasks').select('*'),
+          supabase.from('announcements').select('*'),
+          supabase.from('meetings').select('*'),
+          supabase.from('resources').select('*'),
+          supabase.from('role_requests').select('*'),
+          supabase.from('weekly_targets').select('*'),
+          supabase.from('task_activity_logs').select('*').order('created_at', { ascending: false }),
+          supabase.from('workspace_todos').select('*').order('created_at', { ascending: false }),
+        ]);
+
+        // Tier 2: Finance & Programme modules launched immediately in parallel alongside Tier 1
+        const secondaryPromise = Promise.all([
+          supabase.from('student_donations').select('*').order('sheet_name', { ascending: true }).order('serial_no', { ascending: true }),
+          supabase.from('money_holdings').select('*'),
+          supabase.from('programme_categories').select('*').order('display_order', { ascending: true }),
+          supabase.from('programme_statuses').select('*').order('display_order', { ascending: true }),
+          supabase.from('programmes').select('*').order('created_at', { ascending: false }),
+          supabase.from('programme_tasks').select('*'),
+          supabase.from('programme_notes').select('*').order('created_at', { ascending: false }),
+          supabase.from('programme_guests').select('*'),
+          supabase.from('programme_candidates').select('*'),
+          supabase.from('programme_participants').select('*'),
+          supabase.from('programme_activities').select('*').order('created_at', { ascending: false }),
+        ]);
+
+        const [
+          deptRes,
+          statusRes,
+          taskRes,
+          annRes,
+          mtgRes,
+          resRes,
+          reqRes,
+          targetRes,
+          logsRes,
+          todoRes,
+        ] = await corePromise;
+
+        if (isCancelled) return;
+
+        // Batch all Tier 1 state updates together so React renders once
+        if (!deptRes.error && deptRes.data && deptRes.data.length > 0) {
           const map = new Map<string, Department>();
           INITIAL_DEPARTMENTS.forEach((d) => map.set(d.id, d));
-          (deptData as Department[]).forEach((d) => map.set(d.id, d));
+          (deptRes.data as Department[]).forEach((d) => map.set(d.id, d));
           setDepartments(Array.from(map.values()));
         }
 
-        const { data: statusData, error: statusError } = await supabase.from('task_statuses').select('*');
-        if (!statusError && statusData && statusData.length > 0) {
-          setStatuses(statusData as TaskStatus[]);
+        if (!statusRes.error && statusRes.data && statusRes.data.length > 0) {
+          setStatuses(statusRes.data as TaskStatus[]);
         }
 
-        const { data: taskData, error: taskError } = await supabase.from('tasks').select('*');
-        if (!taskError && taskData) {
-          const sortedTasks = (taskData as Task[]).sort(sortTasksDescending);
+        if (!taskRes.error && taskRes.data) {
+          const sortedTasks = (taskRes.data as Task[]).sort(sortTasksDescending);
           setTasks(sortedTasks);
           if (typeof window !== 'undefined') {
             localStorage.setItem('chromadiaries_tasks', JSON.stringify(sortedTasks));
           }
         }
 
-        const { data: annData, error: annError } = await supabase.from('announcements').select('*');
-        if (!annError && annData && annData.length > 0) {
-          setAnnouncements(annData as Announcement[]);
+        if (!annRes.error && annRes.data && annRes.data.length > 0) {
+          setAnnouncements(annRes.data as Announcement[]);
         }
 
-        const { data: mtgData, error: mtgError } = await supabase.from('meetings').select('*');
-        if (!mtgError && mtgData && mtgData.length > 0) {
-          setMeetings(mtgData as Meeting[]);
+        if (!mtgRes.error && mtgRes.data && mtgRes.data.length > 0) {
+          setMeetings(mtgRes.data as Meeting[]);
         }
 
-        const { data: resData, error: resError } = await supabase.from('resources').select('*');
-        if (!resError && resData) {
-          setResources(resData as ResourceItem[]);
+        if (!resRes.error && resRes.data) {
+          setResources(resRes.data as ResourceItem[]);
         }
 
-        const { data: reqData, error: reqError } = await supabase.from('role_requests').select('*');
-        if (!reqError && reqData) {
+        if (!reqRes.error && reqRes.data) {
           setRoleRequests((prev) => {
             const map = new Map<string, RoleRequest>();
-            (reqData as RoleRequest[]).forEach((r) => map.set(r.id, r));
+            (reqRes.data as RoleRequest[]).forEach((r) => map.set(r.id, r));
             prev.forEach((r) => {
               if (!map.has(r.id)) map.set(r.id, r);
             });
@@ -580,59 +650,56 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           });
         }
 
-        const { data: targetData, error: targetError } = await supabase.from('weekly_targets').select('*');
-        if (!targetError && targetData && targetData.length > 0) {
+        if (!targetRes.error && targetRes.data && targetRes.data.length > 0) {
           const tMap: Record<string, number> = {};
-          targetData.forEach((t: any) => {
+          targetRes.data.forEach((t: any) => {
             tMap[t.department_id] = t.target_per_member;
           });
           setWeeklyTargets((prev) => ({ ...prev, ...tMap }));
         }
 
-        const { data: logsData, error: logsError } = await supabase
-          .from('task_activity_logs')
-          .select('*')
-          .order('created_at', { ascending: false });
-        if (!logsError && logsData) {
-          setActivityLogs(logsData as TaskActivityLog[]);
+        if (!logsRes.error && logsRes.data) {
+          const remoteLogs = (logsRes.data as TaskActivityLog[]).sort(
+            (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+          );
+          setActivityLogs(remoteLogs);
+          if (typeof window !== 'undefined') {
+            localStorage.setItem('chromadiaries_activity_logs', JSON.stringify(remoteLogs));
+          }
         }
 
-        // Ledger Entries are strictly synced from/to Google Sheet only (never loaded from Supabase)
-
-        // Live Student Donations
-        const { data: donData, error: donError } = await supabase
-          .from('student_donations')
-          .select('*')
-          .order('sheet_name', { ascending: true })
-          .order('serial_no', { ascending: true });
-        if (!donError && donData && donData.length > 0) {
-          setStudentDonations(donData as StudentDonation[]);
+        if (!todoRes.error && todoRes.data && todoRes.data.length > 0) {
+          setTodos(todoRes.data as WorkspaceTodo[]);
         }
 
-        // Live Money Holdings
-        const { data: holdData, error: holdError } = await supabase
-          .from('money_holdings')
-          .select('*');
-        if (!holdError && holdData && holdData.length > 0) {
-          setMoneyHoldings(holdData as MoneyHolding[]);
+        // Now resolve Tier 2 (already fetched in parallel!)
+        const [
+          donRes,
+          holdRes,
+          pcatRes,
+          pstatRes,
+          prgRes,
+          ptskRes,
+          pnoteRes,
+          pguestRes,
+          pcandRes,
+          ppartRes,
+          pactRes,
+        ] = await secondaryPromise;
+
+        if (isCancelled) return;
+
+        // Batch all Tier 2 state updates together
+        if (!donRes.error && donRes.data && donRes.data.length > 0) {
+          setStudentDonations(donRes.data as StudentDonation[]);
         }
 
-        // Live Workspace Todos
-        const { data: todoData, error: todoError } = await supabase
-          .from('workspace_todos')
-          .select('*')
-          .order('created_at', { ascending: false });
-        if (!todoError && todoData && todoData.length > 0) {
-          setTodos(todoData as WorkspaceTodo[]);
+        if (!holdRes.error && holdRes.data && holdRes.data.length > 0) {
+          setMoneyHoldings(holdRes.data as MoneyHolding[]);
         }
 
-        // Live Programme Categories
-        const { data: pcatData, error: pcatError } = await supabase
-          .from('programme_categories')
-          .select('*')
-          .order('display_order', { ascending: true });
-        if (!pcatError && pcatData && pcatData.length > 0) {
-          setProgrammeCategories(pcatData.map((c: any) => ({
+        if (!pcatRes.error && pcatRes.data && pcatRes.data.length > 0) {
+          setProgrammeCategories(pcatRes.data.map((c: any) => ({
             id: c.id,
             name: c.name,
             color: c.color,
@@ -641,13 +708,8 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           })));
         }
 
-        // Live Programme Statuses
-        const { data: pstatData, error: pstatError } = await supabase
-          .from('programme_statuses')
-          .select('*')
-          .order('display_order', { ascending: true });
-        if (!pstatError && pstatData && pstatData.length > 0) {
-          setProgrammeStatuses(pstatData.map((s: any) => ({
+        if (!pstatRes.error && pstatRes.data && pstatRes.data.length > 0) {
+          setProgrammeStatuses(pstatRes.data.map((s: any) => ({
             id: s.id,
             name: s.name,
             color: s.color,
@@ -658,63 +720,32 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           })));
         }
 
-        // Live Programmes
-        const { data: prgData, error: prgError } = await supabase
-          .from('programmes')
-          .select('*')
-          .order('created_at', { ascending: false });
-        if (!prgError && prgData && prgData.length > 0) {
-          setProgrammes(prgData as Programme[]);
+        if (!prgRes.error && prgRes.data && prgRes.data.length > 0) {
+          setProgrammes(prgRes.data as Programme[]);
         }
 
-        // Live Programme Tasks
-        const { data: ptskData, error: ptskError } = await supabase
-          .from('programme_tasks')
-          .select('*');
-        if (!ptskError && ptskData && ptskData.length > 0) {
-          setProgrammeTasks(ptskData as ProgrammeTask[]);
+        if (!ptskRes.error && ptskRes.data && ptskRes.data.length > 0) {
+          setProgrammeTasks(ptskRes.data as ProgrammeTask[]);
         }
 
-        // Live Programme Notes
-        const { data: pnoteData, error: pnoteError } = await supabase
-          .from('programme_notes')
-          .select('*')
-          .order('created_at', { ascending: false });
-        if (!pnoteError && pnoteData && pnoteData.length > 0) {
-          setProgrammeNotes(pnoteData as ProgrammeNote[]);
+        if (!pnoteRes.error && pnoteRes.data && pnoteRes.data.length > 0) {
+          setProgrammeNotes(pnoteRes.data as ProgrammeNote[]);
         }
 
-        // Live Programme Guests
-        const { data: pguestData, error: pguestError } = await supabase
-          .from('programme_guests')
-          .select('*');
-        if (!pguestError && pguestData && pguestData.length > 0) {
-          setProgrammeGuests(pguestData as ProgrammeGuest[]);
+        if (!pguestRes.error && pguestRes.data && pguestRes.data.length > 0) {
+          setProgrammeGuests(pguestRes.data as ProgrammeGuest[]);
         }
 
-        // Live Programme Candidates
-        const { data: pcandData, error: pcandError } = await supabase
-          .from('programme_candidates')
-          .select('*');
-        if (!pcandError && pcandData && pcandData.length > 0) {
-          setProgrammeCandidates(pcandData as ProgrammeCandidate[]);
+        if (!pcandRes.error && pcandRes.data && pcandRes.data.length > 0) {
+          setProgrammeCandidates(pcandRes.data as ProgrammeCandidate[]);
         }
 
-        // Live Programme Participants
-        const { data: ppartData, error: ppartError } = await supabase
-          .from('programme_participants')
-          .select('*');
-        if (!ppartError && ppartData && ppartData.length > 0) {
-          setProgrammeParticipants(ppartData as ProgrammeParticipant[]);
+        if (!ppartRes.error && ppartRes.data && ppartRes.data.length > 0) {
+          setProgrammeParticipants(ppartRes.data as ProgrammeParticipant[]);
         }
 
-        // Live Programme Activities
-        const { data: pactData, error: pactError } = await supabase
-          .from('programme_activities')
-          .select('*')
-          .order('created_at', { ascending: false });
-        if (!pactError && pactData && pactData.length > 0) {
-          setProgrammeActivities(pactData as ProgrammeActivity[]);
+        if (!pactRes.error && pactRes.data && pactRes.data.length > 0) {
+          setProgrammeActivities(pactRes.data as ProgrammeActivity[]);
         }
       } catch (err) {
         // Fall back gracefully to initialized state
@@ -837,6 +868,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     window.addEventListener('storage', handleStorage);
 
     return () => {
+      isCancelled = true;
       window.removeEventListener('storage', handleStorage);
       if (isSupabaseConfigured()) {
         const supabase = createClient();
@@ -846,7 +878,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         }
       }
     };
-  }, []);
+  }, [user?.id]);
 
   const getDepartmentBySlug = (slug: string) => departments.find((d) => d.slug === slug);
 
@@ -1044,7 +1076,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           remarks: 'Task created',
           created_at: new Date().toISOString(),
         };
-        setActivityLogs((prev) => [log, ...prev]);
+        appendActivityLogs([log]);
 
         const { error: logErr } = await supabase.from('task_activity_logs').insert([log]);
         if (logErr && logErr.code === '23503') {
@@ -1061,7 +1093,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         remarks: 'Task created',
         created_at: new Date().toISOString(),
       };
-      setActivityLogs((prev) => [log, ...prev]);
+      appendActivityLogs([log]);
     }
 
     setTasks((prev) => {
@@ -1207,7 +1239,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       }
       return updated;
     });
-    setActivityLogs((prev) => [...createdLogs, ...prev]);
+    appendActivityLogs(createdLogs);
 
     return createdTasks;
   };
@@ -1217,13 +1249,33 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     if (!task) return false;
 
     const previousStatusId = task.status_id;
+    if (previousStatusId === newStatusId) return true;
+
     const dept = departments.find((d) => d.id === task.department_id);
     const deptSlug = (dept?.slug || 'editing') as DepartmentSlug;
+
+    // Enforce strict sequential forward progression (+1 step only) and free jump back to ANY previous status
+    const orderedDeptStatuses = getOrderedDepartmentStatuses(statuses, task.department_id);
+    const statusIndexMap = new Map<string, number>(orderedDeptStatuses.map((s, idx) => [s.id, idx]));
+    const fromIdx = statusIndexMap.get(previousStatusId) ?? -1;
+    const toIdx = statusIndexMap.get(newStatusId) ?? -1;
+
+    if (fromIdx !== -1 && toIdx !== -1 && toIdx > fromIdx + 1) {
+      return false;
+    }
+
+    const isBackward = fromIdx !== -1 && toIdx !== -1 && toIdx < fromIdx;
+    const targetStatus = statuses.find((s) => s.id === newStatusId);
+    const isTargetRejected =
+      targetStatus?.slug === 'rejected' || targetStatus?.status_type === 'rejected';
 
     const tempUpdatedTask: Task = { ...task, status_id: newStatusId };
     const { isFinished } = isTaskQualifyingFinished(tempUpdatedTask, statuses, deptSlug);
 
     const now = new Date().toISOString();
+    const nextCompletedAt = isFinished ? now : null;
+    const nextRejectionReason: string | undefined = isTargetRejected ? (remarks || task.rejection_reason || undefined) : undefined;
+
     setTasks((prev) => {
       const updated = prev.map((t) => {
         if (t.id === taskId) {
@@ -1231,8 +1283,8 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
             ...t,
             status_id: newStatusId,
             updated_at: now,
-            completed_at: isFinished ? (t.completed_at || now) : null,
-            rejection_reason: remarks && newStatusId.includes('rejected') ? remarks : t.rejection_reason,
+            completed_at: nextCompletedAt,
+            rejection_reason: nextRejectionReason,
           };
         }
         return t;
@@ -1243,18 +1295,47 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       return updated;
     });
 
-    // Record activity log
-    const log: TaskActivityLog = {
-      id: generateUUID(),
-      task_id: taskId,
-      action: 'status_changed',
-      previous_status_id: previousStatusId,
-      new_status_id: newStatusId,
-      changed_by: toValidUUIDOrNull(user?.id),
-      remarks: remarks || '',
-      created_at: now,
-    };
-    setActivityLogs((prev) => [log, ...prev]);
+    // Clean up rolled-back / stale forward logs so returning to an earlier status removes completed/forward data automatically
+    // and only the last valid transition data for each stage is retained.
+    const statusIdsToPrune =
+      toIdx !== -1
+        ? orderedDeptStatuses
+            .slice(isBackward ? toIdx + 1 : toIdx)
+            .map((s) => s.id)
+        : [];
+    const pruneSet = new Set(statusIdsToPrune);
+
+    const log: TaskActivityLog | null = !isBackward
+      ? {
+          id: generateUUID(),
+          task_id: taskId,
+          action: 'status_changed',
+          previous_status_id: previousStatusId,
+          new_status_id: newStatusId,
+          changed_by: toValidUUIDOrNull(user?.id),
+          remarks: remarks || '',
+          created_at: now,
+        }
+      : null;
+
+    const removedLogIds: string[] = [];
+    setActivityLogs((prev) => {
+      const cleaned = prev.filter((l) => {
+        if (l.task_id !== taskId || l.action !== 'status_changed') return true;
+        const newInPrune = Boolean(l.new_status_id && pruneSet.has(l.new_status_id));
+        const prevInPrune = isBackward && Boolean(l.previous_status_id && pruneSet.has(l.previous_status_id));
+        if (newInPrune || prevInPrune) {
+          removedLogIds.push(l.id);
+          return false;
+        }
+        return true;
+      });
+      const updated = log ? [log, ...cleaned] : cleaned;
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('chromadiaries_activity_logs', JSON.stringify(updated));
+      }
+      return updated;
+    });
 
     // Try sync to Supabase if live
     if (isSupabaseConfigured()) {
@@ -1265,15 +1346,42 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           .update({
             status_id: newStatusId,
             updated_at: now,
-            completed_at: isFinished ? now : null,
-            rejection_reason: remarks || task.rejection_reason,
+            completed_at: nextCompletedAt,
+            rejection_reason: nextRejectionReason ?? null,
           })
           .eq('id', taskId);
         if (error) console.error('Supabase updateTaskStatus error:', error);
 
-        const { error: logErr } = await supabase.from('task_activity_logs').insert([log]);
-        if (logErr && logErr.code === '23503') {
-          await supabase.from('task_activity_logs').insert([{ ...log, changed_by: null }]);
+        // Remove pruned/rolled-back status logs in Supabase so mistaken/returned transitions never persist
+        if (removedLogIds.length > 0) {
+          await supabase
+            .from('task_activity_logs')
+            .delete()
+            .eq('task_id', taskId)
+            .in('id', removedLogIds);
+        }
+        if (statusIdsToPrune.length > 0) {
+          await supabase
+            .from('task_activity_logs')
+            .delete()
+            .eq('task_id', taskId)
+            .eq('action', 'status_changed')
+            .in('new_status_id', statusIdsToPrune);
+          if (isBackward) {
+            await supabase
+              .from('task_activity_logs')
+              .delete()
+              .eq('task_id', taskId)
+              .eq('action', 'status_changed')
+              .in('previous_status_id', statusIdsToPrune);
+          }
+        }
+
+        if (log) {
+          const { error: logErr } = await supabase.from('task_activity_logs').insert([log]);
+          if (logErr && logErr.code === '23503') {
+            await supabase.from('task_activity_logs').insert([{ ...log, changed_by: null }]);
+          }
         }
       }
     }
@@ -1283,17 +1391,35 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
 
   const updateTask = async (taskId: string, updates: Partial<Task>): Promise<boolean> => {
     const nowIso = new Date().toISOString();
+    const existingTask = tasks.find((t) => t.id === taskId);
+    const statusChanged =
+      Boolean(existingTask) &&
+      Boolean(updates.status_id) &&
+      updates.status_id !== existingTask?.status_id;
+
+    // Delegate any status change through updateTaskStatus to enforce step rules and rollback log cleanup
+    if (statusChanged && updates.status_id) {
+      const ok = await updateTaskStatus(taskId, updates.status_id, updates.rejection_reason || undefined);
+      if (!ok) return false;
+      const { status_id: _sid, completed_at: _cat, rejection_reason: _rr, ...restUpdates } = updates;
+      if (Object.keys(restUpdates).length === 0) return true;
+      updates = restUpdates;
+    }
+
+    const finalUpdates: Partial<Task> = updates;
+
     setTasks((prev) => {
-      const updated = prev.map((t) => (t.id === taskId ? { ...t, ...updates, updated_at: nowIso } : t));
+      const updated = prev.map((t) => (t.id === taskId ? { ...t, ...finalUpdates, updated_at: nowIso } : t));
       if (typeof window !== 'undefined') {
         localStorage.setItem('chromadiaries_tasks', JSON.stringify(updated));
       }
       return updated;
     });
+
     if (isSupabaseConfigured()) {
       const supabase = createClient();
       if (supabase) {
-        const { department: _d, status: _s, assignee: _a, is_paused: _p, ...rawUpdates } = updates;
+        const { department: _d, status: _s, assignee: _a, is_paused: _p, ...rawUpdates } = finalUpdates;
         const dbUpdates: Record<string, any> = { ...rawUpdates, updated_at: nowIso };
         if ('assigned_to' in dbUpdates) {
           dbUpdates.assigned_to = toValidUUIDOrNull(dbUpdates.assigned_to);
@@ -2259,48 +2385,50 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       return { success: false, count: 0, error: 'No Google Sheet URL or Apps Script URL configured.' };
     }
 
-    try {
-      const res = await fetch('/api/finance/sync-sheet', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'pull',
-          sheetUrl: targetUrl,
-          webhookUrl: sheetConfig.apps_script_url || '',
-          ledgerSheetName: sheetConfig.ledger_sheet_name || 'Income & Expense',
-        }),
-      });
+    if (ledgerSyncInFlightRef.current && !sheetUrlOrCsv) {
+      return ledgerSyncInFlightRef.current;
+    }
 
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        return { success: false, count: 0, error: data.error || 'Failed to pull from Google Sheet.' };
-      }
+    const requestPromise = (async () => {
+      try {
+        const res = await fetch('/api/finance/sync-sheet', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'pull',
+            sheetUrl: targetUrl,
+            webhookUrl: sheetConfig.apps_script_url || '',
+            ledgerSheetName: sheetConfig.ledger_sheet_name || 'Income & Expense',
+          }),
+        });
 
-      if (data.rows && Array.isArray(data.rows)) {
-        setLedgerEntries(data.rows);
-        if (typeof window !== 'undefined') {
-          localStorage.removeItem('chromadiaries_ledger_entries');
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          return { success: false, count: 0, error: data.error || 'Failed to pull from Google Sheet.' };
         }
-        updateSheetConfig({ last_synced_at: new Date().toISOString() });
-        return { success: true, count: data.rows.length };
+
+        if (data.rows && Array.isArray(data.rows)) {
+          setLedgerEntries(data.rows);
+          if (typeof window !== 'undefined') {
+            localStorage.removeItem('chromadiaries_ledger_entries');
+          }
+          updateSheetConfig({ last_synced_at: new Date().toISOString() });
+          return { success: true, count: data.rows.length };
+        }
+
+        return { success: false, count: 0, error: 'No data rows returned from Google Sheet.' };
+      } catch (err: any) {
+        return { success: false, count: 0, error: err.message || 'Network error syncing sheet.' };
+      } finally {
+        ledgerSyncInFlightRef.current = null;
       }
+    })();
 
-      return { success: false, count: 0, error: 'No data rows returned from Google Sheet.' };
-    } catch (err: any) {
-      return { success: false, count: 0, error: err.message || 'Network error syncing sheet.' };
+    if (!sheetUrlOrCsv) {
+      ledgerSyncInFlightRef.current = requestPromise;
     }
+    return requestPromise;
   };
-
-  // Auto-load Ledger strictly from Google Sheet on mount / refresh (never from Supabase or mock data)
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      localStorage.removeItem('chromadiaries_ledger_entries');
-    }
-    syncFromGoogleSheet().catch((e) => {
-      console.warn('Initial Google Sheet ledger pull failed:', e);
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   const pushToGoogleSheet = async (webhookUrl?: string): Promise<{ success: boolean; error?: string }> => {
     const targetUrl = webhookUrl || sheetConfig.apps_script_url;
@@ -2337,39 +2465,51 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     let totalCount = 0;
     const errors: string[] = [];
 
-    for (const targetSheet of sheetsToSync) {
-      try {
-        const tabName = targetSheet === 'SS2' ? (sheetConfig.ss2_sheet_name || 'SS2 (250)') : (sheetConfig.ss1_sheet_name || 'SS1 (250)');
-        const params = new URLSearchParams({
-          sheet: targetSheet,
-          tabName,
-          sheetUrl: sheetConfig.google_sheet_url || '',
-          webhookUrl: sheetConfig.apps_script_url || '',
-        });
-        const res = await fetch(`/api/finance/sync-sheet?${params.toString()}`, {
-          method: 'GET',
-        });
-        const data = await res.json();
-        if (!res.ok || !data.success) {
-          errors.push(data.error || `Failed to pull ${tabName}.`);
-          continue;
-        }
-        if (data.students && Array.isArray(data.students) && data.students.length > 0) {
-          totalCount += data.students.length;
-          setStudentDonations((prev) => {
-            const otherStudents = prev.filter((s) => s.sheet_name !== targetSheet);
-            const updated = [...otherStudents, ...data.students];
-            if (typeof window !== 'undefined') {
-              localStorage.setItem('chromadiaries_student_donations', JSON.stringify(updated));
-            }
-            return updated;
+    const results = await Promise.all(
+      sheetsToSync.map(async (targetSheet) => {
+        try {
+          const tabName = targetSheet === 'SS2' ? (sheetConfig.ss2_sheet_name || 'SS2 (250)') : (sheetConfig.ss1_sheet_name || 'SS1 (250)');
+          const params = new URLSearchParams({
+            sheet: targetSheet,
+            tabName,
+            sheetUrl: sheetConfig.google_sheet_url || '',
+            webhookUrl: sheetConfig.apps_script_url || '',
           });
-        } else {
-          errors.push(`No rows returned for ${tabName}`);
+          const res = await fetch(`/api/finance/sync-sheet?${params.toString()}`, {
+            method: 'GET',
+          });
+          const data = await res.json();
+          if (!res.ok || !data.success) {
+            return { targetSheet, students: null as StudentDonation[] | null, error: data.error || `Failed to pull ${tabName}.` };
+          }
+          if (data.students && Array.isArray(data.students) && data.students.length > 0) {
+            return { targetSheet, students: data.students as StudentDonation[], error: null as string | null };
+          }
+          return { targetSheet, students: null as StudentDonation[] | null, error: `No rows returned for ${tabName}` };
+        } catch (err: any) {
+          return { targetSheet, students: null as StudentDonation[] | null, error: err.message || `Error syncing ${targetSheet}` };
         }
-      } catch (err: any) {
-        errors.push(err.message || `Error syncing ${targetSheet}`);
+      })
+    );
+
+    const syncedMap = new Map<'SS1' | 'SS2', StudentDonation[]>();
+    for (const r of results) {
+      if (r.error) errors.push(r.error);
+      if (r.students && r.students.length > 0) {
+        totalCount += r.students.length;
+        syncedMap.set(r.targetSheet, r.students);
       }
+    }
+
+    if (syncedMap.size > 0) {
+      setStudentDonations((prev) => {
+        const untouched = prev.filter((s) => !syncedMap.has((s.sheet_name || 'SS1') as 'SS1' | 'SS2'));
+        const updated = [...untouched, ...Array.from(syncedMap.values()).flat()];
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('chromadiaries_student_donations', JSON.stringify(updated));
+        }
+        return updated;
+      });
     }
 
     if (totalCount > 0) {

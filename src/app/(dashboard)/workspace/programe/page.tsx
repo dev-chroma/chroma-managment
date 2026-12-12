@@ -37,6 +37,8 @@ import { UserAvatar } from '@/components/common/user-avatar';
 import { TwoStepDeleteModal } from '@/components/common/two-step-delete-modal';
 import { DepartmentAnnouncementBanner } from '@/components/announcements/department-announcement-banner';
 import { AddDepartmentAnnouncementModal } from '@/components/announcements/add-department-announcement-modal';
+import { ExportOptionsMenu } from '@/components/common/export-options-menu';
+import { exportProgrammesToCSV, exportProgrammesToPdf } from '@/lib/services/export-service';
 import * as XLSX from 'xlsx';
 
 export default function ProgrammeWorkspacePage() {
@@ -51,6 +53,7 @@ export default function ProgrammeWorkspacePage() {
     programmeGuests,
     programmeCandidates,
     programmeParticipants,
+    programmeActivities,
     addProgramme,
     updateProgramme,
     deleteProgramme,
@@ -359,14 +362,12 @@ export default function ProgrammeWorkspacePage() {
             </button>
           )}
 
-          <button
-            onClick={handleExportAllToExcel}
-            title="Export programmes to Excel"
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-card border border-border text-foreground hover:bg-muted text-xs font-semibold transition-colors cursor-pointer"
-          >
-            <FileSpreadsheet className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-            <span className="hidden sm:inline">Export</span>
-          </button>
+          <ExportOptionsMenu
+            onNormalPdf={() => exportProgrammesToPdf(filteredProgrammes, programmeTasks, allProfiles, programmeActivities, false)}
+            onLogsPdf={() => exportProgrammesToPdf(filteredProgrammes, programmeTasks, allProfiles, programmeActivities, true)}
+            onNormalCsv={() => exportProgrammesToCSV(filteredProgrammes, programmeTasks, allProfiles, programmeActivities, false)}
+            onLogsCsv={() => exportProgrammesToCSV(filteredProgrammes, programmeTasks, allProfiles, programmeActivities, true)}
+          />
 
           {isPrivileged && (
             <button

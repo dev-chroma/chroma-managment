@@ -729,13 +729,13 @@ export async function GET(req: NextRequest) {
                 const rawData = JSON.parse(text);
                 const parsedStudents = parseStudents2DArray(rawData, sheetKey);
                 if (parsedStudents.length > 0) {
-                  try {
-                    await supabase.from('student_donations').delete().eq('sheet_name', sheetKey);
-                    const { error: insErr } = await supabase.from('student_donations').insert(parsedStudents);
-                    if (insErr) console.error('Supabase student_donations insert error:', insErr);
-                  } catch (e) {
-                    console.error('Supabase write error in route:', e);
-                  }
+                  // Mirror to Supabase in background without blocking the API response
+                  void supabase
+                    .from('student_donations')
+                    .upsert(parsedStudents, { onConflict: 'id' })
+                    .then(({ error: insErr }) => {
+                      if (insErr) console.error('Supabase student_donations upsert error:', insErr);
+                    });
                   return NextResponse.json({
                     success: true,
                     sheet: sheetKey,
@@ -761,13 +761,12 @@ export async function GET(req: NextRequest) {
         if (gvizResult) {
           const parsedStudents = parseStudents2DArray(gvizResult.rows, sheetKey);
           if (parsedStudents.length > 0) {
-            try {
-              await supabase.from('student_donations').delete().eq('sheet_name', sheetKey);
-              const { error: insErr } = await supabase.from('student_donations').insert(parsedStudents);
-              if (insErr) console.error('Supabase student_donations insert error:', insErr);
-            } catch (e) {
-              console.error('Supabase write error in route:', e);
-            }
+            void supabase
+              .from('student_donations')
+              .upsert(parsedStudents, { onConflict: 'id' })
+              .then(({ error: insErr }) => {
+                if (insErr) console.error('Supabase student_donations upsert error:', insErr);
+              });
             return NextResponse.json({
               success: true,
               sheet: sheetKey,

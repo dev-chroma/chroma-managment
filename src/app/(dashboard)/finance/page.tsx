@@ -701,17 +701,26 @@ export default function FinancialWorkspacePage() {
 
   // Auto-pull Ledger strictly from Google Sheet on Finance page load/refresh
   useEffect(() => {
-    syncFromGoogleSheet().catch(() => {});
+    let active = true;
+    setIsSyncing(true);
+    syncFromGoogleSheet()
+      .catch(() => {})
+      .finally(() => {
+        if (active) setIsSyncing(false);
+      });
+    return () => {
+      active = false;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // --- DEBT & CREDIT CALCULATIONS, GROUPING BY TYPE & SHEET SYNC ---
   useEffect(() => {
-    if (!hasAutoSyncedDebt && (activeTab === 'debt' || debtEntries.length === 0)) {
+    if (!hasAutoSyncedDebt && activeTab === 'debt') {
       setHasAutoSyncedDebt(true);
       syncDebtsFromSheet().catch(() => {});
     }
-  }, [activeTab, debtEntries.length, hasAutoSyncedDebt, syncDebtsFromSheet]);
+  }, [activeTab, hasAutoSyncedDebt, syncDebtsFromSheet]);
 
   const allDebtTypes = useMemo(() => {
     const typeSet = new Set<string>();
@@ -1384,7 +1393,14 @@ export default function FinancialWorkspacePage() {
                   {filteredLedger.length === 0 ? (
                     <tr>
                       <td colSpan={isFinancialController ? 7 : 6} className="py-12 text-center text-muted-foreground text-xs">
-                        No transactions found matching your filters.
+                        {isSyncing ? (
+                          <span className="inline-flex items-center gap-2 font-semibold text-foreground">
+                            <RefreshCw className="h-4 w-4 animate-spin text-primary" />
+                            <span>Loading live ledger from Google Sheet...</span>
+                          </span>
+                        ) : (
+                          'No transactions found matching your filters.'
+                        )}
                       </td>
                     </tr>
                   ) : (

@@ -3,7 +3,7 @@
 // Authoritative reporting for Executive Dashboard, Analysis & Auditing
 // =============================================================================
 
-import { Task, TaskStatus, Department, Profile, WeeklyTarget, ActivityLog, LedgerEntry, StudentDonation, MoneyHolding, DebtEntry } from '@/types/database';
+import { Task, TaskStatus, Department, Profile, WeeklyTarget, ActivityLog, LedgerEntry, StudentDonation, MoneyHolding, DebtEntry, Programme, ProgrammeTask, ProgrammeActivity } from '@/types/database';
 import { isTaskQualifyingFinished, classifyTaskStatus, evaluateTaskTiming } from './workload-engine';
 import { format, parseISO } from 'date-fns';
 import { CHROMA_LOGO_BASE64, GM_SIGN_BASE64 } from '@/lib/assets/brand-assets';
@@ -503,12 +503,12 @@ export function exportTasksToCSV(
     rows.push([
       t.auto_id || t.id.slice(0, 8),
       t.title,
-      t.custom_fields?.category || '',
+      t.category || t.custom_fields?.category || '',
       s?.name || '',
       t.author_name || '',
       assignee?.full_name || t.assigned_to || 'Unassigned',
       t.deadline ? format(parseISO(t.deadline), 'yyyy-MM-dd') : '',
-      format(parseISO(t.created_at), 'yyyy-MM-dd HH:mm'),
+      t.created_at ? format(parseISO(t.created_at), 'yyyy-MM-dd HH:mm') : '',
     ]);
   }
 
@@ -632,6 +632,660 @@ export function exportTasksToPdf(
 
   printWindow.document.open();
   printWindow.document.write(htmlContent);
+  printWindow.document.close();
+}
+
+function safeFormatDateStr(val?: string | null, pattern = 'yyyy-MM-dd HH:mm', fallback = '—'): string {
+  if (!val) return fallback;
+  try {
+    const parsed = parseISO(val);
+    if (isNaN(parsed.getTime())) {
+      const d = new Date(val);
+      return isNaN(d.getTime()) ? String(val) : format(d, pattern);
+    }
+    return format(parsed, pattern);
+  } catch {
+    return String(val);
+  }
+}
+
+function escapeHtmlCell(val?: string | number | null): string {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function formatLogActionLabel(action: ActivityLog['action']): string {
+  switch (action) {
+    case 'created':
+      return 'Created';
+    case 'status_changed':
+      return 'Status Changed';
+    case 'assigned':
+      return 'Assigned';
+    case 'edited':
+      return 'Edited';
+    case 'archived':
+      return 'Archived';
+    default:
+      return String(action || 'Activity');
+  }
+}
+
+/**
+ * Exports Department / Workspace Tasks WITH full Status Change & Activity Logs to CSV
+ */
+export function exportTasksWithLogsToCSV(
+  tasks: Task[],
+  statuses: TaskStatus[],
+  profiles: Profile[],
+  activityLogs: ActivityLog[],
+  departmentName: string,
+  departments?: Department[]
+) {
+  const showDept = Boolean(departments && departments.length > 0);
+  const taskIdSet = new Set(tasks.map((t) => t.id));
+  const relevantLogs = activityLogs
+    .filter((l) => taskIdSet.has(l.task_id))
+    .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
+
+  const logsByTask = new Map<string, ActivityLog[]>();
+  for (const log of relevantLogs) {
+    if (!logsByTask.has(log.task_id)) logsByTask.set(log.task_id, []);
+    logsByTask.get(log.task_id)!.push(log);
+  }
+
+  const header1 = showDept
+    ? [
+        'Task ID',
+        'Title',
+        'Department',
+        'Category',
+        'Current Status',
+        'Author',
+        'Assignee',
+        'Deadline',
+        'Created Date',
+        'Last Status Change Date',
+        'Completed At',
+        'Total Log Entries',
+        'Status & Activity Log Timeline',
+      ]
+    : [
+        'Task ID',
+        'Title',
+        'Category',
+        'Current Status',
+        'Author',
+        'Assignee',
+        'Deadline',
+        'Created Date',
+        'Last Status Change Date',
+        'Completed At',
+        'Total Log Entries',
+        'Status & Activity Log Timeline',
+      ];
+
+  const rows: (string | number)[][] = [
+    [`${departmentName.toUpperCase()} WORKSPACE - TASK DATA WITH STATUS & ACTIVITY LOGS`],
+    ['Generated On', format(new Date(), 'yyyy-MM-dd HH:mm')],
+    ['Total Tasks', tasks.length, 'Total Activity Logs', relevantLogs.length],
+    [],
+    ['=== SECTION 1: WORKSPACE TASKS WITH STATUS CHANGE TIMELINE ==='],
+    header1,
+  ];
+
+  for (const t of tasks) {
+    const s = statuses.find((st) => st.id === t.status_id);
+    const assignee = profiles.find((p) => p.id === t.assigned_to || p.username === t.assigned_to);
+    const dept = departments?.find((d) => d.id === t.department_id);
+    const tLogs = logsByTask.get(t.id) || [];
+    const statusChangeLogs = tLogs.filter((l) => l.action === 'status_changed');
+    const lastStatusLog = statusChangeLogs.length > 0 ? statusChangeLogs[statusChangeLogs.length - 1] : null;
+
+    const timelineSummary =
+      tLogs.length > 0
+        ? tLogs
+            .map((l) => {
+              const dt = safeFormatDateStr(l.created_at, 'yyyy-MM-dd HH:mm', '');
+              const prevName = statuses.find((st) => st.id === l.previous_status_id)?.name;
+              const nextName = statuses.find((st) => st.id === l.new_status_id)?.name;
+              const actor = profiles.find((p) => p.id === l.changed_by)?.full_name || 'System';
+              const transition =
+                prevName && nextName
+                  ? `${prevName} -> ${nextName}`
+                  : nextName
+                  ? `-> ${nextName}`
+                  : formatLogActionLabel(l.action);
+              const remarkPart = l.remarks ? ` [${l.remarks}]` : '';
+              return `${dt}: ${formatLogActionLabel(l.action)} (${transition}) by ${actor}${remarkPart}`;
+            })
+            .join(' | ')
+        : `Created ${safeFormatDateStr(t.created_at, 'yyyy-MM-dd HH:mm', '')} (No status changes logged)`;
+
+    const baseRow: (string | number)[] = [
+      t.auto_id || t.id.slice(0, 8),
+      t.title,
+    ];
+    if (showDept) baseRow.push(dept?.name || '');
+    baseRow.push(
+      t.category || t.custom_fields?.category || '',
+      s?.name || '',
+      t.author_name || '',
+      assignee?.full_name || t.assigned_to || 'Unassigned',
+      t.deadline ? safeFormatDateStr(t.deadline, 'yyyy-MM-dd', '') : '',
+      safeFormatDateStr(t.created_at, 'yyyy-MM-dd HH:mm', ''),
+      lastStatusLog ? safeFormatDateStr(lastStatusLog.created_at, 'yyyy-MM-dd HH:mm', '') : '',
+      t.completed_at ? safeFormatDateStr(t.completed_at, 'yyyy-MM-dd HH:mm', '') : '',
+      tLogs.length,
+      timelineSummary
+    );
+    rows.push(baseRow);
+  }
+
+  // Section 2: Detailed Row-by-Row Status Change & Activity Log Ledger
+  rows.push([]);
+  rows.push(['=== SECTION 2: DETAILED STATUS CHANGE & ACTIVITY LOG LEDGER ===']);
+  rows.push(
+    showDept
+      ? ['Task ID', 'Task Title', 'Department', 'Log Date', 'Log Time', 'Action', 'Previous Status', 'New Status', 'Changed By', 'Remarks']
+      : ['Task ID', 'Task Title', 'Log Date', 'Log Time', 'Action', 'Previous Status', 'New Status', 'Changed By', 'Remarks']
+  );
+
+  for (const t of tasks) {
+    const dept = departments?.find((d) => d.id === t.department_id);
+    const tLogs = logsByTask.get(t.id) || [];
+    if (tLogs.length === 0) {
+      const s = statuses.find((st) => st.id === t.status_id);
+      const fallbackRow: (string | number)[] = [t.auto_id || t.id.slice(0, 8), t.title];
+      if (showDept) fallbackRow.push(dept?.name || '');
+      fallbackRow.push(
+        safeFormatDateStr(t.created_at, 'yyyy-MM-dd', ''),
+        safeFormatDateStr(t.created_at, 'HH:mm', ''),
+        'Created',
+        '',
+        s?.name || '',
+        'System',
+        'Initial record (no status transition logged yet)'
+      );
+      rows.push(fallbackRow);
+    } else {
+      for (const l of tLogs) {
+        const prevName = statuses.find((st) => st.id === l.previous_status_id)?.name || '';
+        const nextName = statuses.find((st) => st.id === l.new_status_id)?.name || '';
+        const actor = profiles.find((p) => p.id === l.changed_by)?.full_name || 'System';
+        const logRow: (string | number)[] = [t.auto_id || t.id.slice(0, 8), t.title];
+        if (showDept) logRow.push(dept?.name || '');
+        logRow.push(
+          safeFormatDateStr(l.created_at, 'yyyy-MM-dd', ''),
+          safeFormatDateStr(l.created_at, 'HH:mm', ''),
+          formatLogActionLabel(l.action),
+          prevName,
+          nextName,
+          actor,
+          l.remarks || ''
+        );
+        rows.push(logRow);
+      }
+    }
+  }
+
+  downloadExcelCsv(
+    `${departmentName.replace(/\s+/g, '_')}_Tasks_With_Logs_${format(new Date(), 'yyyy-MM-dd')}`,
+    rows
+  );
+}
+
+/**
+ * Exports Department / Workspace Tasks WITH Status Change & Activity Logs to printable PDF Report
+ */
+export function exportTasksWithLogsToPdf(
+  tasks: Task[],
+  statuses: TaskStatus[],
+  profiles: Profile[],
+  activityLogs: ActivityLog[],
+  departmentName: string,
+  departments?: Department[]
+) {
+  const printWindow = window.open('', '_blank');
+  if (!printWindow) {
+    alert('Please allow popups to generate the PDF report.');
+    return;
+  }
+
+  const showDept = Boolean(departments && departments.length > 0);
+  const taskIdSet = new Set(tasks.map((t) => t.id));
+  const relevantLogs = activityLogs
+    .filter((l) => taskIdSet.has(l.task_id))
+    .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
+
+  const logsByTask = new Map<string, ActivityLog[]>();
+  for (const log of relevantLogs) {
+    if (!logsByTask.has(log.task_id)) logsByTask.set(log.task_id, []);
+    logsByTask.get(log.task_id)!.push(log);
+  }
+
+  const statusChangeTotal = relevantLogs.filter((l) => l.action === 'status_changed').length;
+  const colSpan = showDept ? 9 : 8;
+
+  const rowsHtml = tasks
+    .map((t) => {
+      const s = statuses.find((st) => st.id === t.status_id);
+      const assignee = profiles.find((p) => p.id === t.assigned_to || p.username === t.assigned_to);
+      const dept = departments?.find((d) => d.id === t.department_id);
+      const deadlineStr = t.deadline ? safeFormatDateStr(t.deadline, 'MMM dd, yyyy') : '—';
+      const createdStr = safeFormatDateStr(t.created_at, 'MMM dd, yyyy');
+      const isPaused = t.is_paused || t.custom_fields?.is_paused;
+
+      const tLogs = logsByTask.get(t.id) || [];
+      const statusLogs = tLogs.filter((l) => l.action === 'status_changed');
+      const lastChange = statusLogs.length > 0 ? statusLogs[statusLogs.length - 1] : null;
+      const lastChangeStr = lastChange ? safeFormatDateStr(lastChange.created_at, 'MMM dd, yyyy HH:mm') : '—';
+
+      const logsHtml =
+        tLogs.length > 0
+          ? tLogs
+              .map((l) => {
+                const prevName = statuses.find((st) => st.id === l.previous_status_id)?.name;
+                const nextName = statuses.find((st) => st.id === l.new_status_id)?.name;
+                const actor = profiles.find((p) => p.id === l.changed_by)?.full_name || 'System';
+                const dtStr = safeFormatDateStr(l.created_at, 'MMM dd, yyyy · hh:mm a');
+                const badgeColor =
+                  l.action === 'status_changed'
+                    ? 'background:#ecfdf5;color:#047857;border:1px solid #a7f3d0;'
+                    : l.action === 'created'
+                    ? 'background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe;'
+                    : 'background:#f8fafc;color:#475569;border:1px solid #cbd5e1;';
+
+                const transitionHtml =
+                  prevName && nextName
+                    ? `<strong>${escapeHtmlCell(prevName)}</strong> &rarr; <strong style="color:#059669;">${escapeHtmlCell(nextName)}</strong>`
+                    : nextName
+                    ? `Set to <strong style="color:#059669;">${escapeHtmlCell(nextName)}</strong>`
+                    : '';
+
+                return `
+                  <div class="log-item">
+                    <span class="log-date">${escapeHtmlCell(dtStr)}</span>
+                    <span class="log-badge" style="${badgeColor}">${escapeHtmlCell(formatLogActionLabel(l.action))}</span>
+                    ${transitionHtml ? `<span class="log-transition">${transitionHtml}</span>` : ''}
+                    <span class="log-actor">by ${escapeHtmlCell(actor)}</span>
+                    ${l.remarks ? `<span class="log-remark">— "${escapeHtmlCell(l.remarks)}"</span>` : ''}
+                  </div>
+                `;
+              })
+              .join('')
+          : `<div class="log-empty">Created on ${escapeHtmlCell(safeFormatDateStr(t.created_at, 'MMM dd, yyyy · hh:mm a'))}${
+              t.completed_at
+                ? ` &nbsp;|&nbsp; Completed on ${escapeHtmlCell(safeFormatDateStr(t.completed_at, 'MMM dd, yyyy · hh:mm a'))}`
+                : ''
+            } &nbsp;·&nbsp; No status change logs recorded yet.</div>`;
+
+      return `
+        <tr class="task-row">
+          <td style="padding: 8px 10px; font-family: monospace; font-weight: 700; color: #059669; white-space: nowrap;">
+            ${escapeHtmlCell(t.auto_id || t.id.slice(0, 8))}
+          </td>
+          <td style="padding: 8px 10px; font-weight: 700; color: #0f172a;">
+            ${escapeHtmlCell(t.title)} ${isPaused ? '<span style="color:#d97706;font-size:9px;font-weight:700;">[PAUSED]</span>' : ''}
+          </td>
+          ${showDept ? `<td style="padding: 8px 10px;">${escapeHtmlCell(dept?.name || '—')}</td>` : ''}
+          <td style="padding: 8px 10px;">${escapeHtmlCell(t.category || t.custom_fields?.category || 'General')}</td>
+          <td style="padding: 8px 10px; font-weight: 700; color: #0f172a;">${escapeHtmlCell(s?.name || 'Status')}</td>
+          <td style="padding: 8px 10px;">${escapeHtmlCell(assignee?.full_name || 'Unassigned')}</td>
+          <td style="padding: 8px 10px; font-family: monospace; font-size: 10px;">${escapeHtmlCell(createdStr)}</td>
+          <td style="padding: 8px 10px; font-family: monospace; font-size: 10px;">${escapeHtmlCell(deadlineStr)}</td>
+          <td style="padding: 8px 10px; font-family: monospace; font-size: 10px; color: #047857; font-weight: 600;">${escapeHtmlCell(lastChangeStr)}</td>
+        </tr>
+        <tr class="log-row">
+          <td colspan="${colSpan}" style="padding: 0 10px 10px 24px; border-bottom: 1.5px solid #cbd5e1; background: #f8fafc;">
+            <div class="log-box">
+              <div class="log-box-title">Activity &amp; Status Change Log (${tLogs.length})</div>
+              ${logsHtml}
+            </div>
+          </td>
+        </tr>
+      `;
+    })
+    .join('');
+
+  const htmlContent = `
+    <!DOCTYPE html>
+    <html>
+      <head>
+        <title>${escapeHtmlCell(departmentName)} - Task Report With Activity Logs</title>
+        <style>
+          @page { size: A4 landscape; margin: 10mm; }
+          body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #1e293b; margin: 0; padding: 14px; font-size: 10.5px; }
+          .header { border-bottom: 2px solid #059669; padding-bottom: 10px; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: center; }
+          .title { font-size: 17px; font-weight: 800; color: #059669; }
+          .subtitle { font-size: 10.5px; color: #64748b; margin-top: 2px; }
+          table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+          th { background: #f1f5f9; padding: 7px 10px; text-align: left; font-size: 9.5px; font-weight: 700; color: #475569; border-bottom: 2px solid #cbd5e1; text-transform: uppercase; }
+          .task-row { page-break-inside: avoid; background: #ffffff; border-top: 1px solid #e2e8f0; }
+          .log-row { page-break-inside: avoid; }
+          .log-box { border-left: 3px solid #10b981; padding: 6px 10px; margin-top: 2px; background: #ffffff; border-radius: 0 6px 6px 0; border-top: 1px solid #e2e8f0; border-right: 1px solid #e2e8f0; border-bottom: 1px solid #e2e8f0; }
+          .log-box-title { font-size: 9px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; color: #059669; margin-bottom: 4px; }
+          .log-item { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 3px 0; border-bottom: 1px dashed #e2e8f0; font-size: 9.5px; }
+          .log-item:last-child { border-bottom: none; }
+          .log-date { font-family: monospace; font-weight: 700; color: #334155; background: #f1f5f9; padding: 1px 5px; border-radius: 4px; }
+          .log-badge { font-size: 8.5px; font-weight: 700; text-transform: uppercase; padding: 1px 6px; border-radius: 999px; }
+          .log-transition { color: #0f172a; }
+          .log-actor { color: #64748b; font-size: 9px; }
+          .log-remark { color: #475569; font-style: italic; }
+          .log-empty { font-size: 9.5px; color: #64748b; font-style: italic; }
+        </style>
+      </head>
+      <body>
+        <div class="header">
+          <div style="display: flex; align-items: center; gap: 14px;">
+            <img src="${CHROMA_LOGO_BASE64}" alt="ChromaDiaries" style="height: 44px; max-width: 170px; object-fit: contain;" />
+            <div>
+              <div class="title">${escapeHtmlCell(departmentName)} Workspace — Full Data &amp; Status Logs</div>
+              <div class="subtitle">Task Inventory with Chronological Status Transition History &amp; Dates</div>
+            </div>
+          </div>
+          <div style="text-align: right; font-size: 10.5px; color: #64748b;">
+            <div>Tasks: <strong>${tasks.length}</strong> &nbsp;|&nbsp; Status Changes: <strong>${statusChangeTotal}</strong> &nbsp;|&nbsp; Total Logs: <strong>${relevantLogs.length}</strong></div>
+            <div>${format(new Date(), 'EEEE, MMMM dd, yyyy · hh:mm a')}</div>
+          </div>
+        </div>
+
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Title</th>
+              ${showDept ? '<th>Department</th>' : ''}
+              <th>Category</th>
+              <th>Current Status</th>
+              <th>Assignee</th>
+              <th>Created</th>
+              <th>Deadline</th>
+              <th>Last Status Change</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rowsHtml}
+          </tbody>
+        </table>
+
+        <div style="margin-top: 22px; padding-top: 12px; border-top: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: flex-end; page-break-inside: avoid;">
+          <div style="font-size: 10px; color: #94a3b8;">
+            <div>Generated automatically by ChromaDiaries Workspace Studio (www.chromadiaries.in)</div>
+            <div>Official ${escapeHtmlCell(departmentName)} Task &amp; Activity Audit Record</div>
+          </div>
+          <div style="text-align: center; min-width: 180px;">
+            <img src="${GM_SIGN_BASE64}" alt="GM Signature" style="height: 50px; max-width: 150px; object-fit: contain; margin: 0 auto 4px auto; display: block;" />
+            <div style="border-top: 1.5px solid #0f172a; padding-top: 4px; font-size: 11px; font-weight: 700; color: #0f172a;">
+              Naseef Ugrapuram
+            </div>
+            <div style="font-size: 9px; font-weight: 600; color: #334155;">
+              General Manager (GM)
+            </div>
+            <div style="font-size: 8px; color: #64748b;">
+              Authorized Signatory • Department Operations
+            </div>
+          </div>
+        </div>
+
+        <script>
+          window.onload = function() {
+            window.print();
+          };
+        </script>
+      </body>
+    </html>
+  `;
+
+  printWindow.document.open();
+  printWindow.document.write(htmlContent);
+  printWindow.document.close();
+}
+
+/**
+ * Exports Programme Workspace data to CSV (Normal or With Activity Logs)
+ */
+export function exportProgrammesToCSV(
+  programmes: Programme[],
+  programmeTasks: ProgrammeTask[],
+  profiles: Profile[],
+  activities?: ProgrammeActivity[],
+  includeLogs = false
+) {
+  const actByProg = new Map<string, ProgrammeActivity[]>();
+  if (includeLogs && activities) {
+    const sorted = [...activities].sort(
+      (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+    );
+    for (const act of sorted) {
+      if (!actByProg.has(act.programme_id)) actByProg.set(act.programme_id, []);
+      actByProg.get(act.programme_id)!.push(act);
+    }
+  }
+
+  const rows: (string | number)[][] = [
+    [includeLogs ? 'PROGRAMME WORKSPACE - FULL DATA WITH ACTIVITY LOGS' : 'PROGRAMME WORKSPACE - INVENTORY'],
+    ['Generated On', format(new Date(), 'yyyy-MM-dd HH:mm')],
+    [],
+    includeLogs
+      ? ['Programme ID', 'Title', 'Category', 'Status', 'Deadline', 'Venue', 'Assignee', 'Tasks Completed', 'Created At', 'Last Updated', 'Activity Log Count', 'Activity & Status Log Timeline']
+      : ['Programme ID', 'Title', 'Category', 'Status', 'Deadline', 'Venue', 'Assignee', 'Tasks Completed', 'Created At'],
+  ];
+
+  for (const p of programmes) {
+    const pTasks = programmeTasks.filter((t) => t.programme_id === p.id);
+    const done = pTasks.filter((t) => t.status === 'Completed').length;
+    const assignee = profiles.find((u) => u.id === p.assigned_to);
+    const statusLabel = p.is_paused ? `${p.status} (Paused)` : p.status;
+
+    if (!includeLogs) {
+      rows.push([
+        p.unique_code,
+        p.title,
+        p.category,
+        statusLabel,
+        p.deadline || '',
+        p.venue || '',
+        assignee?.full_name || 'Unassigned',
+        `${done}/${pTasks.length}`,
+        safeFormatDateStr(p.created_at, 'yyyy-MM-dd HH:mm', ''),
+      ]);
+    } else {
+      const pActs = actByProg.get(p.id) || [];
+      const timeline =
+        pActs.length > 0
+          ? pActs
+              .map((a) => `${safeFormatDateStr(a.created_at, 'yyyy-MM-dd HH:mm', '')}: ${a.action} (${a.details}) by ${a.user_name}`)
+              .join(' | ')
+          : `Created ${safeFormatDateStr(p.created_at, 'yyyy-MM-dd HH:mm', '')}`;
+
+      rows.push([
+        p.unique_code,
+        p.title,
+        p.category,
+        statusLabel,
+        p.deadline || '',
+        p.venue || '',
+        assignee?.full_name || 'Unassigned',
+        `${done}/${pTasks.length}`,
+        safeFormatDateStr(p.created_at, 'yyyy-MM-dd HH:mm', ''),
+        safeFormatDateStr(p.updated_at, 'yyyy-MM-dd HH:mm', ''),
+        pActs.length,
+        timeline,
+      ]);
+    }
+  }
+
+  if (includeLogs) {
+    rows.push([]);
+    rows.push(['=== SECTION 2: DETAILED PROGRAMME ACTIVITY & STATUS LOG LEDGER ===']);
+    rows.push(['Programme ID', 'Programme Title', 'Log Date', 'Log Time', 'Action', 'User', 'Details']);
+    for (const p of programmes) {
+      const pActs = actByProg.get(p.id) || [];
+      for (const a of pActs) {
+        rows.push([
+          p.unique_code,
+          p.title,
+          safeFormatDateStr(a.created_at, 'yyyy-MM-dd', ''),
+          safeFormatDateStr(a.created_at, 'HH:mm', ''),
+          a.action || '',
+          a.user_name || 'System',
+          a.details || '',
+        ]);
+      }
+    }
+  }
+
+  downloadExcelCsv(
+    `Programme_Workspace_${includeLogs ? 'With_Logs_' : ''}${format(new Date(), 'yyyy-MM-dd')}`,
+    rows
+  );
+}
+
+/**
+ * Exports Programme Workspace data to Printable PDF (Normal or With Activity Logs)
+ */
+export function exportProgrammesToPdf(
+  programmes: Programme[],
+  programmeTasks: ProgrammeTask[],
+  profiles: Profile[],
+  activities?: ProgrammeActivity[],
+  includeLogs = false
+) {
+  const printWindow = window.open('', '_blank');
+  if (!printWindow) {
+    alert('Please allow popups to generate the PDF report.');
+    return;
+  }
+
+  const actByProg = new Map<string, ProgrammeActivity[]>();
+  if (includeLogs && activities) {
+    const sorted = [...activities].sort(
+      (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+    );
+    for (const act of sorted) {
+      if (!actByProg.has(act.programme_id)) actByProg.set(act.programme_id, []);
+      actByProg.get(act.programme_id)!.push(act);
+    }
+  }
+
+  const rowsHtml = programmes
+    .map((p) => {
+      const pTasks = programmeTasks.filter((t) => t.programme_id === p.id);
+      const done = pTasks.filter((t) => t.status === 'Completed').length;
+      const assignee = profiles.find((u) => u.id === p.assigned_to);
+      const pActs = actByProg.get(p.id) || [];
+
+      const mainRow = `
+        <tr style="border-top: 1px solid #e2e8f0; page-break-inside: avoid;">
+          <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-family: monospace; font-weight: 700; color: #7c3aed;">${escapeHtmlCell(p.unique_code)}</td>
+          <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-weight: 700;">${escapeHtmlCell(p.title)} ${p.is_paused ? '<span style="color:#d97706;font-size:9px;">[PAUSED]</span>' : ''}</td>
+          <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0;">${escapeHtmlCell(p.category)}</td>
+          <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-weight: 700;">${escapeHtmlCell(p.status)}</td>
+          <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0;">${escapeHtmlCell(assignee?.full_name || 'Unassigned')}</td>
+          <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0;">${escapeHtmlCell(p.venue || '—')}</td>
+          <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-family: monospace;">${escapeHtmlCell(p.deadline || '—')}</td>
+          <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-family: monospace; font-weight: 700;">${done}/${pTasks.length}</td>
+        </tr>
+      `;
+
+      if (!includeLogs) return mainRow;
+
+      const logsHtml =
+        pActs.length > 0
+          ? pActs
+              .map(
+                (a) => `
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;padding:3px 0;border-bottom:1px dashed #e2e8f0;font-size:9.5px;">
+                    <span style="font-family:monospace;font-weight:700;background:#f1f5f9;padding:1px 5px;border-radius:4px;">${escapeHtmlCell(safeFormatDateStr(a.created_at, 'MMM dd, yyyy · hh:mm a'))}</span>
+                    <span style="font-weight:700;color:#7c3aed;">${escapeHtmlCell(a.action)}</span>
+                    <span>${escapeHtmlCell(a.details)}</span>
+                    <span style="color:#64748b;">by ${escapeHtmlCell(a.user_name)}</span>
+                  </div>
+                `
+              )
+              .join('')
+          : `<div style="font-size:9.5px;color:#64748b;font-style:italic;">Created on ${escapeHtmlCell(safeFormatDateStr(p.created_at, 'MMM dd, yyyy · hh:mm a'))} · No activity logs recorded yet.</div>`;
+
+      return `
+        ${mainRow}
+        <tr style="page-break-inside: avoid;">
+          <td colspan="8" style="padding: 4px 10px 10px 24px; border-bottom: 1.5px solid #cbd5e1; background: #f8fafc;">
+            <div style="border-left: 3px solid #7c3aed; padding: 6px 10px; background: #ffffff; border-radius: 0 6px 6px 0; border: 1px solid #e2e8f0; border-left-width: 3px; border-left-color: #7c3aed;">
+              <div style="font-size:9px;font-weight:800;text-transform:uppercase;color:#7c3aed;margin-bottom:4px;">Activity &amp; Status Change Log (${pActs.length})</div>
+              ${logsHtml}
+            </div>
+          </td>
+        </tr>
+      `;
+    })
+    .join('');
+
+  const html = `
+    <!DOCTYPE html>
+    <html>
+      <head>
+        <title>Programme Workspace ${includeLogs ? 'With Activity Logs ' : ''}Report</title>
+        <style>
+          @page { size: A4 landscape; margin: 10mm; }
+          body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #1e293b; margin: 0; padding: 16px; font-size: 10.5px; }
+          .header { border-bottom: 2px solid #7c3aed; padding-bottom: 10px; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: center; }
+          .title { font-size: 17px; font-weight: 800; color: #7c3aed; }
+          table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+          th { background: #f1f5f9; padding: 7px 10px; text-align: left; font-size: 9.5px; font-weight: 700; color: #475569; border-bottom: 2px solid #cbd5e1; text-transform: uppercase; }
+        </style>
+      </head>
+      <body>
+        <div class="header">
+          <div style="display: flex; align-items: center; gap: 14px;">
+            <img src="${CHROMA_LOGO_BASE64}" alt="ChromaDiaries" style="height: 44px; max-width: 170px; object-fit: contain;" />
+            <div>
+              <div class="title">Programme Workspace${includeLogs ? ' — Full Data &amp; Activity Logs' : ''}</div>
+              <div style="font-size:10.5px;color:#64748b;">${includeLogs ? 'Programme Inventory with Chronological Status & Activity History' : 'Official Programme Inventory Report'}</div>
+            </div>
+          </div>
+          <div style="text-align: right; font-size: 10.5px; color: #64748b;">
+            <div>Total Programmes: <strong>${programmes.length}</strong></div>
+            <div>${format(new Date(), 'EEEE, MMMM dd, yyyy · hh:mm a')}</div>
+          </div>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>Code</th>
+              <th>Title</th>
+              <th>Category</th>
+              <th>Status</th>
+              <th>Assignee</th>
+              <th>Venue</th>
+              <th>Deadline</th>
+              <th>Tasks</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+        <div style="margin-top: 22px; padding-top: 12px; border-top: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: flex-end; page-break-inside: avoid;">
+          <div style="font-size: 10px; color: #94a3b8;">
+            <div>Generated automatically by ChromaDiaries Workspace Studio (www.chromadiaries.in)</div>
+            <div>Official Programme Operations Record</div>
+          </div>
+          <div style="text-align: center; min-width: 180px;">
+            <img src="${GM_SIGN_BASE64}" alt="GM Signature" style="height: 50px; max-width: 150px; object-fit: contain; margin: 0 auto 4px auto; display: block;" />
+            <div style="border-top: 1.5px solid #0f172a; padding-top: 4px; font-size: 11px; font-weight: 700; color: #0f172a;">Naseef Ugrapuram</div>
+            <div style="font-size: 9px; font-weight: 600; color: #334155;">General Manager (GM)</div>
+            <div style="font-size: 8px; color: #64748b;">Authorized Signatory • Programme Operations</div>
+          </div>
+        </div>
+        <script>window.onload = function() { window.print(); };</script>
+      </body>
+    </html>
+  `;
+
+  printWindow.document.open();
+  printWindow.document.write(html);
   printWindow.document.close();
 }
 /**

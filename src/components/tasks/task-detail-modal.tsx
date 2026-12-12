@@ -1,10 +1,14 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Task, TaskStatus, Profile, Department } from '@/types/database';
 import { useData } from '@/lib/context/data-context';
 import { useAuth } from '@/lib/context/auth-context';
-import { validateStatusTransition, getStatusBadgeClasses } from '@/lib/services/status-engine';
+import {
+  validateStatusTransition,
+  getStatusBadgeClasses,
+  getOrderedDepartmentStatuses,
+} from '@/lib/services/status-engine';
 import {
   X,
   Clock,
@@ -16,6 +20,9 @@ import {
   AlertTriangle,
   CheckCircle2,
   Share2,
+  Lock,
+  RotateCcw,
+  ChevronRight,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { format, parseISO } from 'date-fns';
@@ -31,7 +38,7 @@ interface TaskDetailModalProps {
 }
 
 export function TaskDetailModal({
-  task,
+  task: taskProp,
   department,
   statuses,
   members,
@@ -39,9 +46,18 @@ export function TaskDetailModal({
   onClose,
 }: TaskDetailModalProps) {
   const { user, role } = useAuth();
-  const { updateTaskStatus, updateTask, archiveTask, activityLogs } = useData();
+  const { tasks, updateTaskStatus, updateTask, archiveTask, activityLogs } = useData();
 
-  const currentStatus = statuses.find((s) => s.id === task.status_id);
+  // Resolve live task from context so status/history changes reflect immediately without reopening modal
+  const task = tasks.find((t) => t.id === taskProp.id) || taskProp;
+
+  const orderedStatuses = useMemo(
+    () => getOrderedDepartmentStatuses(statuses, department.id),
+    [statuses, department.id]
+  );
+
+  const currentStatus = orderedStatuses.find((s) => s.id === task.status_id) || statuses.find((s) => s.id === task.status_id);
+  const currentIndex = orderedStatuses.findIndex((s) => s.id === task.status_id);
   const assignee = members.find((m) => m.id === task.assigned_to);
 
   const [selectedStatusId, setSelectedStatusId] = useState(task.status_id);
@@ -51,32 +67,53 @@ export function TaskDetailModal({
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
 
+  useEffect(() => {
+    setSelectedStatusId(task.status_id);
+    setRejectionRemarks(task.rejection_reason || '');
+    setShowRejectionInput(false);
+    setTransitionError(null);
+  }, [task.id, task.status_id, task.rejection_reason]);
+
   if (!isOpen) return null;
 
   const isAssigned = user?.id === task.assigned_to;
   const isPrivileged = role === 'owner' || role === 'admin';
+  const canEditStatus = isPrivileged || isAssigned;
   const taskLogs = activityLogs.filter((l) => l.task_id === task.id);
 
   const handleStatusChange = async (newId: string) => {
-    setSelectedStatusId(newId);
+    if (newId === task.status_id || isUpdating) return;
     setTransitionError(null);
 
-    const targetStatus = statuses.find((s) => s.id === newId);
-    const validation = validateStatusTransition(currentStatus, targetStatus, role, isAssigned);
+    const targetStatus = orderedStatuses.find((s) => s.id === newId) || statuses.find((s) => s.id === newId);
+    const validation = validateStatusTransition(
+      currentStatus,
+      targetStatus,
+      role,
+      isAssigned,
+      orderedStatuses
+    );
 
     if (!validation.allowed) {
       setTransitionError(validation.reason || 'Transition not allowed.');
       return;
     }
 
+    setSelectedStatusId(newId);
+
     if (targetStatus?.slug === 'rejected') {
       setShowRejectionInput(true);
       return;
     }
 
+    setShowRejectionInput(false);
     setIsUpdating(true);
     try {
-      await updateTaskStatus(task.id, newId);
+      const ok = await updateTaskStatus(task.id, newId);
+      if (!ok) {
+        setSelectedStatusId(task.status_id);
+        setTransitionError('Cannot skip stages. Move to the next stage or return to any previous stage.');
+      }
     } finally {
       setIsUpdating(false);
     }
@@ -139,30 +176,53 @@ export function TaskDetailModal({
           </button>
         </div>
 
-        {/* Status Transition Control (Section 7.3 & 8) */}
+        {/* Status Transition Control (Sequential Forward + Jump Back to Any Previous) */}
         <div className="p-4 rounded-xl bg-muted/40 border border-border space-y-3">
-          <div className="flex items-center justify-between">
-            <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-              Workflow Status Transition
-            </label>
-            <span className="text-[11px] text-muted-foreground">
-              {isPrivileged ? 'Admin/Owner Full Access' : isAssigned ? 'Assigned Member Access' : 'View Only'}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+            <div>
+              <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground block">
+                Workflow Status Transition
+              </label>
+              <p className="text-[11px] text-muted-foreground mt-0.5">
+                Move forward one stage at a time, or jump back to any previous stage (returning automatically removes later stage data).
+              </p>
+            </div>
+            <span className="text-[11px] text-muted-foreground shrink-0">
+              {isPrivileged ? 'Admin/Owner Access' : isAssigned ? 'Assigned Member Access' : 'View Only'}
             </span>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {statuses.map((status) => {
+            {orderedStatuses.map((status, idx) => {
               const isActive = status.id === task.status_id;
               const isSelected = status.id === selectedStatusId;
+              const isLockedForward = currentIndex !== -1 && idx > currentIndex + 1;
+              const isNextStep = currentIndex !== -1 && idx === currentIndex + 1;
+              const isPreviousStep = currentIndex !== -1 && idx < currentIndex;
+              const isDisabled = !canEditStatus || isLockedForward || isUpdating;
+
+              const tooltip = isActive
+                ? `Current stage: ${status.name}`
+                : isLockedForward
+                ? `Locked: advance to "${orderedStatuses[currentIndex + 1]?.name}" first (cannot skip stages)`
+                : isPreviousStep
+                ? `Return to "${status.name}" (automatically clears later stage & completion data)`
+                : `Advance to next stage: ${status.name}`;
+
               return (
                 <button
                   key={status.id}
+                  type="button"
                   onClick={() => handleStatusChange(status.id)}
-                  disabled={!isPrivileged && !isAssigned}
+                  disabled={isDisabled}
+                  title={tooltip}
                   className={cn(
-                    'px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed',
+                    'px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all inline-flex items-center gap-1.5',
+                    isDisabled && !isActive ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer',
                     isActive
                       ? 'ring-2 ring-primary ring-offset-1 text-white'
+                      : isNextStep && canEditStatus
+                      ? 'bg-primary/5 hover:bg-primary/15 text-foreground border-primary/50 shadow-2xs'
                       : 'bg-background hover:bg-muted text-foreground border-border',
                     isSelected && !isActive && 'border-primary bg-primary/10'
                   )}
@@ -171,7 +231,10 @@ export function TaskDetailModal({
                     borderColor: isSelected && !isActive ? status.color : undefined,
                   }}
                 >
-                  {status.name}
+                  {isLockedForward && <Lock className="h-3 w-3 shrink-0 opacity-70" />}
+                  {isPreviousStep && !isLockedForward && <RotateCcw className="h-3 w-3 shrink-0 opacity-70" />}
+                  <span>{status.name}</span>
+                  {isNextStep && !isActive && <ChevronRight className="h-3.5 w-3.5 shrink-0 text-primary" />}
                 </button>
               );
             })}

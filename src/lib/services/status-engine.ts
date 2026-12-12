@@ -96,48 +96,89 @@ const COLOR_HEX_MAP: Record<string, { bg: string; text: string; border: string; 
 };
 
 /**
- * Validates whether a user with given role can perform the status transition
+ * Returns active statuses for a department sorted sequentially by display_order
+ */
+export function getOrderedDepartmentStatuses(
+  statuses: TaskStatus[],
+  departmentId?: string
+): TaskStatus[] {
+  return statuses
+    .filter((s) => s.is_active && (!departmentId || s.department_id === departmentId))
+    .sort((a, b) => a.display_order - b.display_order);
+}
+
+/**
+ * Validates whether a user with given role can perform the status transition.
+ * Workflow Progression Rule:
+ * - Forward: strictly step-by-step (only to the immediately next stage, cannot skip ahead).
+ * - Backward: unrestricted (can jump back to ANY previous stage).
  */
 export function validateStatusTransition(
   fromStatus: TaskStatus | undefined,
   toStatus: TaskStatus | undefined,
   userRole: SystemRole,
-  isAssignedUser: boolean
+  isAssignedUser: boolean,
+  orderedStatuses?: TaskStatus[]
 ): StatusValidationResult {
   if (!toStatus) {
     return { allowed: false, reason: 'Destination status not found.' };
   }
 
-  // Owner has absolute unrestricted access to transition any status (Section 20.1)
-  if (userRole === 'owner') {
-    return { allowed: true };
-  }
-
-  // Admin has management control within their assigned department
-  if (userRole === 'admin') {
-    return { allowed: true };
-  }
-
-  // Member and General Member role restrictions:
-  if (userRole === 'member' || userRole === 'general_member') {
+  // Permission check
+  const isPrivileged = userRole === 'owner' || userRole === 'admin';
+  const isMemberRole = userRole === 'member' || userRole === 'general_member';
+  if (!isPrivileged) {
+    if (!isMemberRole) {
+      return { allowed: false, reason: 'Unauthorized transition.' };
+    }
     if (!isAssignedUser) {
       return { allowed: false, reason: 'You can only update tasks assigned directly to you (SYS-003, SYS-004).' };
     }
+  }
 
-    if (!fromStatus) {
-      return { allowed: true };
-    }
-
-    // Members cannot re-open terminal archived tasks
-    if (fromStatus.is_terminal && !toStatus.is_terminal) {
-      return { allowed: false, reason: 'Completed/terminal tasks can only be reopened by a Department Admin or Owner.' };
-    }
-
-    // Prevent non-sequential backward leaps unless to initial review
+  if (!fromStatus || fromStatus.id === toStatus.id) {
     return { allowed: true };
   }
 
-  return { allowed: false, reason: 'Unauthorized transition.' };
+  // Enforce sequential forward progression (+1 step only) and free backward navigation (any previous stage)
+  if (orderedStatuses && orderedStatuses.length > 0) {
+    const ordered = [...orderedStatuses]
+      .filter((s) => s.is_active)
+      .sort((a, b) => a.display_order - b.display_order);
+    const fromIdx = ordered.findIndex((s) => s.id === fromStatus.id);
+    const toIdx = ordered.findIndex((s) => s.id === toStatus.id);
+
+    if (fromIdx !== -1 && toIdx !== -1) {
+      // Moving backward: allowed to jump to ANY previous stage
+      if (toIdx < fromIdx) {
+        return { allowed: true };
+      }
+
+      // Moving forward: strictly allowed ONLY to the immediately next stage (fromIdx + 1)
+      if (toIdx > fromIdx + 1) {
+        const nextStageName = ordered[fromIdx + 1]?.name || 'the next stage';
+        return {
+          allowed: false,
+          reason: `Cannot skip ahead. Move step-by-step to "${nextStageName}" first, or jump back to any previous stage.`,
+        };
+      }
+
+      return { allowed: true };
+    }
+  }
+
+  // Fallback check by display_order if orderedStatuses array wasn't supplied
+  if (toStatus.display_order < fromStatus.display_order) {
+    return { allowed: true };
+  }
+  if (toStatus.display_order > fromStatus.display_order + 1) {
+    return {
+      allowed: false,
+      reason: 'Cannot skip ahead. Advance one status at a time, or jump back to any previous stage.',
+    };
+  }
+
+  return { allowed: true };
 }
 
 /**

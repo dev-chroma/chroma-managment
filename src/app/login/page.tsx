@@ -26,7 +26,7 @@ import {
 } from 'lucide-react';
 
 export default function LoginPage() {
-  const { login, updateAccount, allProfiles } = useAuth();
+  const { user, isLoading, login, updateAccount, allProfiles } = useAuth();
   const { departments, createRoleRequest } = useData();
 
   const [activeTab, setActiveTab] = useState<'signin' | 'request' | 'forgot'>('signin');
@@ -160,6 +160,20 @@ export default function LoginPage() {
       setIsSubmittingReq(false);
     }
   };
+
+  if (isLoading || user) {
+    return (
+      <div className="min-h-screen w-full bg-background flex flex-col items-center justify-center p-6">
+        <div className="flex flex-col items-center gap-4">
+          <img src="/logo.png" alt="ChromaDiaries" className="h-11 w-auto object-contain" />
+          <div className="flex items-center gap-2.5 text-xs font-semibold text-muted-foreground">
+            <span className="h-4 w-4 rounded-full border-2 border-primary/30 border-t-primary animate-spin" />
+            <span>{user ? 'Opening workspace...' : 'Loading...'}</span>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-background text-foreground flex items-center justify-center p-4 relative overflow-hidden select-none">

@@ -8,7 +8,8 @@ import { DepartmentSlug, Task, TaskStatus } from '@/types/database';
 import { TaskCreateModal } from '@/components/tasks/task-create-modal';
 import { TaskDetailModal } from '@/components/tasks/task-detail-modal';
 import { MemberWorkloadBar } from '@/components/tasks/member-workload-bar';
-import { exportTasksToCSV, exportTasksToPdf } from '@/lib/services/export-service';
+import { exportTasksToCSV, exportTasksToPdf, exportTasksWithLogsToCSV, exportTasksWithLogsToPdf } from '@/lib/services/export-service';
+import { ExportOptionsMenu } from '@/components/common/export-options-menu';
 import { getStatusBadgeClasses } from '@/lib/services/status-engine';
 import { isTaskQualifyingFinished, classifyTaskStatus } from '@/lib/services/workload-engine';
 import { EditTaskModal } from '@/components/tasks/edit-task-modal';
@@ -48,7 +49,7 @@ export default function DepartmentWorkspacePage() {
   const router = useRouter();
   const deptSlug = (params?.dept as DepartmentSlug) || 'editing';
 
-  const { departments, statuses, tasks, getDepartmentBySlug, getStatusesForDepartment, getCategoriesForDepartment, toggleTaskPause, deleteTask, updateTask, toggleTaskTodo, addTaskTodo } = useData();
+  const { departments, statuses, tasks, activityLogs, getDepartmentBySlug, getStatusesForDepartment, getCategoriesForDepartment, toggleTaskPause, deleteTask, updateTask, toggleTaskTodo, addTaskTodo } = useData();
   const { allProfiles, user, role } = useAuth();
 
   const department = getDepartmentBySlug(deptSlug);
@@ -193,8 +194,16 @@ export default function DepartmentWorkspacePage() {
     exportTasksToCSV(filteredTasks, statuses, allProfiles, department.name);
   };
 
+  const handleExportCSVWithLogs = () => {
+    exportTasksWithLogsToCSV(filteredTasks, statuses, allProfiles, activityLogs, department.name);
+  };
+
   const handleExportPDF = () => {
     exportTasksToPdf(filteredTasks, statuses, allProfiles, department.name);
+  };
+
+  const handleExportPDFWithLogs = () => {
+    exportTasksWithLogsToPdf(filteredTasks, statuses, allProfiles, activityLogs, department.name);
   };
 
   return (
@@ -212,24 +221,13 @@ export default function DepartmentWorkspacePage() {
           </h1>
         </div>
 
-        <div className="flex items-center gap-2.5">
-          <button
-            onClick={handleExportPDF}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-border bg-card text-foreground text-xs font-semibold hover:bg-muted transition-colors cursor-pointer"
-            title="Export Workspace Data as PDF Report"
-          >
-            <Printer className="h-3.5 w-3.5 text-primary" />
-            <span>Export PDF</span>
-          </button>
-
-          <button
-            onClick={handleExportCSV}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-border bg-card text-foreground text-xs font-semibold hover:bg-muted transition-colors cursor-pointer"
-            title="Export Workspace Data as Excel / CSV"
-          >
-            <Download className="h-3.5 w-3.5" />
-            <span>Export CSV</span>
-          </button>
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <ExportOptionsMenu
+            onNormalPdf={handleExportPDF}
+            onLogsPdf={handleExportPDFWithLogs}
+            onNormalCsv={handleExportCSV}
+            onLogsCsv={handleExportCSVWithLogs}
+          />
 
           {(role === 'owner' || role === 'admin') && (
             <>

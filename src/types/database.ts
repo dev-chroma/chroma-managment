@@ -407,3 +407,24 @@ export interface ProgrammeActivity {
   created_at: string;
 }
 
+// =============================================================================
+// AUTHORS DIRECTORY (CONTROL SETTINGS & WRITINGS REPORT ANALYTICS)
+// =============================================================================
+
+export interface AuthorProfile {
+  id: string;
+  full_name: string;
+  pen_name?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  profile_link?: string | null;
+  age?: number | null;
+  institution?: string | null;
+  district?: string | null;
+  state?: string | null;
+  country?: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+

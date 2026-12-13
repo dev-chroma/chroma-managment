@@ -46,10 +46,18 @@ export function TaskDetailModal({
   onClose,
 }: TaskDetailModalProps) {
   const { user, role } = useAuth();
-  const { tasks, updateTaskStatus, updateTask, archiveTask, activityLogs } = useData();
+  const { tasks, authors, updateTaskStatus, updateTask, archiveTask, activityLogs } = useData();
 
   // Resolve live task from context so status/history changes reflect immediately without reopening modal
   const task = tasks.find((t) => t.id === taskProp.id) || taskProp;
+
+  // Auto-connect profile link from System Control Authors Directory if not stored directly on task
+  const matchedDirectoryAuthor = useMemo(() => {
+    const nm = (task.author_name || '').trim().toLowerCase();
+    if (!nm) return null;
+    return authors.find((a) => a.full_name.trim().toLowerCase() === nm) || null;
+  }, [authors, task.author_name]);
+  const resolvedProfileLink = task.profile_link || matchedDirectoryAuthor?.profile_link || '';
 
   const orderedStatuses = useMemo(
     () => getOrderedDepartmentStatuses(statuses, department.id),
@@ -358,11 +366,13 @@ export function TaskDetailModal({
             </div>
           )}
 
-          {task.profile_link && (department.slug === 'editing' || department.slug === 'programe') && (
+          {resolvedProfileLink && (department.slug === 'editing' || department.slug === 'programe') && (
             <div>
-              <span className="text-muted-foreground block text-[11px]">Profile / Link</span>
+              <span className="text-muted-foreground block text-[11px]">
+                Profile / Link {!task.profile_link && matchedDirectoryAuthor ? '(Auto-linked)' : ''}
+              </span>
               <a
-                href={task.profile_link}
+                href={resolvedProfileLink}
                 target="_blank"
                 rel="noreferrer"
                 className="text-primary hover:underline mt-1 inline-flex items-center gap-1 font-medium"

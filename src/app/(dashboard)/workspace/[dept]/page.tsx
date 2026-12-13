@@ -49,8 +49,18 @@ export default function DepartmentWorkspacePage() {
   const router = useRouter();
   const deptSlug = (params?.dept as DepartmentSlug) || 'editing';
 
-  const { departments, statuses, tasks, activityLogs, getDepartmentBySlug, getStatusesForDepartment, getCategoriesForDepartment, toggleTaskPause, deleteTask, updateTask, toggleTaskTodo, addTaskTodo } = useData();
+  const { departments, statuses, tasks, activityLogs, authors, getDepartmentBySlug, getStatusesForDepartment, getCategoriesForDepartment, toggleTaskPause, deleteTask, updateTask, toggleTaskTodo, addTaskTodo } = useData();
   const { allProfiles, user, role } = useAuth();
+
+  const authorProfileLinkMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const a of authors) {
+      if (a.profile_link) {
+        map.set(a.full_name.trim().toLowerCase(), a.profile_link);
+      }
+    }
+    return map;
+  }, [authors]);
 
   const department = getDepartmentBySlug(deptSlug);
   const deptStatuses = department ? getStatusesForDepartment(department.id) : [];
@@ -93,26 +103,61 @@ export default function DepartmentWorkspacePage() {
     return Array.from(set);
   }, [configuredCategories, departmentTasks, deptSlug]);
 
+  // Exact department-specific rule for which finished statuses are hidden from the main "All Tasks" grid:
+  // - Writings (editing): Published & Rejected only (Finaled, Final Stage, etc. remain in main grid)
+  // - Media: Published only
+  // - Video: Published only
+  // - Outreach: Completed & Ended only
+  // - Programe: Completed only
+  const isTaskWorkFinished = (t: Task) => {
+    const st = deptStatuses.find((s) => s.id === t.status_id) || statuses.find((s) => s.id === t.status_id);
+    const slug = (st?.slug || '').trim().toLowerCase();
+    const name = (st?.name || '').trim().toLowerCase();
+
+    if (deptSlug === 'editing') {
+      return slug === 'published' || name === 'published' || slug === 'rejected' || name === 'rejected';
+    }
+    if (deptSlug === 'media' || deptSlug === 'video') {
+      return slug === 'published' || name === 'published';
+    }
+    if (deptSlug === 'outreach') {
+      return slug === 'completed' || name === 'completed' || slug === 'ended' || name === 'ended';
+    }
+    if (deptSlug === 'programe') {
+      return slug === 'completed' || name === 'completed';
+    }
+    return false;
+  };
+
+  const activeDepartmentTasks = useMemo(() => {
+    return departmentTasks.filter((t) => !isTaskWorkFinished(t));
+  }, [departmentTasks, statuses, deptStatuses, deptSlug]);
+
   // Filter tasks by active tab & search & filters
   const filteredTasks = useMemo(() => {
     const now = new Date();
     return departmentTasks.filter((t) => {
       // Tab filter
-      if (activeTab === 'my') {
+      if (activeTab === 'all') {
+        // Hide fully completed / published / rejected / ended tasks from All Tasks grid
+        if (isTaskWorkFinished(t)) return false;
+      } else if (activeTab === 'my') {
         if (t.assigned_to !== user?.id) return false;
-      } else if (activeTab === 'pending') {
-        const s = deptStatuses.find((st) => st.id === t.status_id);
-        if (s?.status_type !== 'pending' && s?.slug !== 'pending') return false;
-      } else if (activeTab === 'completed') {
-        const { isFinished } = isTaskQualifyingFinished(t, statuses, deptSlug);
-        if (!isFinished) return false;
+        if (isTaskWorkFinished(t)) return false;
       } else if (activeTab === 'overdue') {
         const { isFinished } = isTaskQualifyingFinished(t, statuses, deptSlug);
-        if (isFinished || !t.deadline || !isBefore(parseISO(t.deadline), now)) return false;
-      } else if (activeTab !== 'all') {
-        // Specific status slug tab
+        if (isFinished || isTaskWorkFinished(t) || !t.deadline || !isBefore(parseISO(t.deadline), now)) return false;
+      } else {
+        // Specific status slug tab (Pending, Progress, Completed, Published, Rejected, Ended, etc.)
         const s = deptStatuses.find((st) => st.slug === activeTab);
-        if (s && t.status_id !== s.id) return false;
+        if (s) {
+          if (t.status_id !== s.id) return false;
+        } else if (activeTab === 'completed') {
+          if (!isTaskWorkFinished(t)) return false;
+        } else if (activeTab === 'pending') {
+          const st = deptStatuses.find((item) => item.id === t.status_id);
+          if (st?.status_type !== 'pending' && st?.slug !== 'pending') return false;
+        }
       }
 
       // Search query
@@ -178,8 +223,9 @@ export default function DepartmentWorkspacePage() {
     );
   }
 
-  // Workload bar for active user
+  // Workload bar for active user (full history for accurate target tracking)
   const userTasksInDept = departmentTasks.filter((t) => t.assigned_to === user?.id);
+  const userActiveTasksInDept = activeDepartmentTasks.filter((t) => t.assigned_to === user?.id);
 
   // Department quick metrics for top overview (Image 3 Authoritative Status Classification)
   const totalDeptTasks = departmentTasks.length;
@@ -333,7 +379,7 @@ export default function DepartmentWorkspacePage() {
                 : 'border-transparent text-muted-foreground hover:text-foreground'
             )}
           >
-            All Tasks ({departmentTasks.length})
+            All Tasks ({activeDepartmentTasks.length})
           </button>
 
           <button
@@ -345,7 +391,7 @@ export default function DepartmentWorkspacePage() {
                 : 'border-transparent text-muted-foreground hover:text-foreground'
             )}
           >
-            My Assigned ({userTasksInDept.length})
+            My Assigned ({userActiveTasksInDept.length})
           </button>
 
           {/* Department Specific Configured Status Tabs */}
@@ -807,21 +853,26 @@ export default function DepartmentWorkspacePage() {
                             ) : (
                               <span className="text-muted-foreground italic font-sans text-xs">No checklist</span>
                             )
-                          ) : task.profile_link ? (
-                            <a
-                              href={task.profile_link}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              onClick={(e) => e.stopPropagation()}
-                              className="hover:text-primary hover:underline flex items-center gap-1 truncate"
-                              title={task.profile_link}
-                            >
-                              <span className="truncate">{task.profile_link}</span>
-                              <ExternalLink className="h-3 w-3 shrink-0 opacity-70" />
-                            </a>
-                          ) : (
-                            '—'
-                          )}
+                          ) : (() => {
+                            const resolvedLink =
+                              task.profile_link ||
+                              (task.author_name ? authorProfileLinkMap.get(task.author_name.trim().toLowerCase()) : '');
+                            return resolvedLink ? (
+                              <a
+                                href={resolvedLink}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                onClick={(e) => e.stopPropagation()}
+                                className="hover:text-primary hover:underline flex items-center gap-1 truncate"
+                                title={resolvedLink}
+                              >
+                                <span className="truncate">{resolvedLink}</span>
+                                <ExternalLink className="h-3 w-3 shrink-0 opacity-70" />
+                              </a>
+                            ) : (
+                              '—'
+                            );
+                          })()}
                         </td>
                       )}
 

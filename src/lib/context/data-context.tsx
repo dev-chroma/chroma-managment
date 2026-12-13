@@ -27,6 +27,7 @@ import {
   ProgrammeCandidate,
   ProgrammeParticipant,
   ProgrammeActivity,
+  AuthorProfile,
 } from '@/types/database';
 import {
   INITIAL_DEPARTMENTS,
@@ -186,6 +187,12 @@ interface DataContextType {
   deleteProgrammeParticipant: (id: string) => Promise<boolean>;
   addProgrammeActivity: (activity: Omit<ProgrammeActivity, 'id' | 'created_at'>) => Promise<ProgrammeActivity>;
   updateProgrammeControlSettings: (categories: ProgrammeCategoryConfig[], statuses: ProgrammeStatusConfig[]) => Promise<boolean>;
+  // Authors Directory (Control Settings)
+  authors: AuthorProfile[];
+  addAuthor: (author: Omit<AuthorProfile, 'id' | 'created_at' | 'updated_at'>) => Promise<AuthorProfile>;
+  updateAuthor: (id: string, updates: Partial<AuthorProfile>) => Promise<boolean>;
+  deleteAuthor: (id: string) => Promise<boolean>;
+  importAuthorsFromTasks: () => Promise<number>;
 }
 
 const DataContext = createContext<DataContextType | undefined>(undefined);
@@ -387,6 +394,20 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     return INITIAL_DEBT_ENTRIES;
   });
 
+  // Authors Directory State (managed in System Control Settings & used for autocomplete + Writings Report)
+  const [authors, setAuthors] = useState<AuthorProfile[]>(() => {
+    if (typeof window !== 'undefined') {
+      const stored = localStorage.getItem('chromadiaries_authors');
+      if (stored) {
+        try {
+          const parsed = JSON.parse(stored);
+          if (Array.isArray(parsed)) return parsed;
+        } catch {}
+      }
+    }
+    return [];
+  });
+
   // Programme Management States
   const [programmeCategories, setProgrammeCategories] = useState<ProgrammeCategoryConfig[]>(() => {
     if (typeof window !== 'undefined') {
@@ -584,6 +605,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           supabase.from('programme_candidates').select('*'),
           supabase.from('programme_participants').select('*'),
           supabase.from('programme_activities').select('*').order('created_at', { ascending: false }),
+          supabase.from('authors').select('*').order('full_name', { ascending: true }),
         ]);
 
         const [
@@ -685,6 +707,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           pcandRes,
           ppartRes,
           pactRes,
+          authorsRes,
         ] = await secondaryPromise;
 
         if (isCancelled) return;
@@ -746,6 +769,14 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
 
         if (!pactRes.error && pactRes.data && pactRes.data.length > 0) {
           setProgrammeActivities(pactRes.data as ProgrammeActivity[]);
+        }
+
+        if (!authorsRes.error && authorsRes.data && authorsRes.data.length > 0) {
+          const remoteAuthors = authorsRes.data as AuthorProfile[];
+          setAuthors(remoteAuthors);
+          if (typeof window !== 'undefined') {
+            localStorage.setItem('chromadiaries_authors', JSON.stringify(remoteAuthors));
+          }
         }
       } catch (err) {
         // Fall back gracefully to initialized state
@@ -930,6 +961,12 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     const deptStatuses = getStatusesForDepartment(data.department_id);
     let resolvedStatusId = toValidUUIDOrNull(data.status_id) || toValidUUIDOrNull(deptStatuses[0]?.id) || '';
 
+    const cleanAuthorName = (data.author_name || '').trim();
+    const matchedAuthor = cleanAuthorName
+      ? authors.find((a) => a.full_name.trim().toLowerCase() === cleanAuthorName.toLowerCase())
+      : undefined;
+    const autoProfileLink = (data.profile_link || '').trim() || matchedAuthor?.profile_link || '';
+
     const nowIso = new Date().toISOString();
     let newTask: Task = {
       id: generateUUID(),
@@ -941,8 +978,8 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       category: data.category || 'General',
       assigned_to: toValidUUIDOrNull(data.assigned_to),
       deadline: data.deadline || null,
-      author_name: data.author_name || '',
-      profile_link: data.profile_link || '',
+      author_name: cleanAuthorName,
+      profile_link: autoProfileLink,
       custom_fields: data.custom_fields || {},
       is_archived: false,
       created_by: toValidUUIDOrNull(user?.id),
@@ -1173,6 +1210,17 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       const deptStatuses = getStatusesForDepartment(deptId);
       const initialStatus = toValidUUIDOrNull(deptStatuses[0]?.id) || '';
 
+      const trimmedAuthorName = data.author_name?.trim() || '';
+      const matchedControlAuthor = trimmedAuthorName
+        ? authors.find(
+            (a) =>
+              a.is_active &&
+              a.full_name.trim().toLowerCase() === trimmedAuthorName.toLowerCase()
+          )
+        : undefined;
+      const resolvedProfileLink =
+        data.profile_link?.trim() || matchedControlAuthor?.profile_link?.trim() || '';
+
       const newTask: Task = {
         id: generateUUID(),
         auto_id,
@@ -1183,8 +1231,8 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         category: data.category?.trim() || 'General',
         assigned_to: toValidUUIDOrNull(data.assigned_to),
         deadline: data.deadline || null,
-        author_name: data.author_name?.trim() || '',
-        profile_link: data.profile_link?.trim() || '',
+        author_name: trimmedAuthorName,
+        profile_link: resolvedProfileLink,
         custom_fields: data.custom_fields || {},
         is_archived: false,
         created_by: toValidUUIDOrNull(user?.id),
@@ -3453,6 +3501,157 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     return true;
   };
 
+  // =========================================================================
+  // AUTHORS DIRECTORY CRUD (Control Settings -> Autocomplete + Writings Report)
+  // =========================================================================
+
+  const addAuthor = async (
+    authorData: Omit<AuthorProfile, 'id' | 'created_at' | 'updated_at'>
+  ): Promise<AuthorProfile> => {
+    const nowIso = new Date().toISOString();
+    const cleanName = authorData.full_name.trim();
+    const existing = authors.find(
+      (a) => a.full_name.trim().toLowerCase() === cleanName.toLowerCase()
+    );
+    if (existing) {
+      await updateAuthor(existing.id, {
+        ...authorData,
+        full_name: cleanName,
+      });
+      return { ...existing, ...authorData, full_name: cleanName, updated_at: nowIso };
+    }
+
+    const newAuthor: AuthorProfile = {
+      ...authorData,
+      id: generateUUID(),
+      full_name: cleanName,
+      is_active: authorData.is_active !== false,
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+
+    setAuthors((prev) => {
+      const updated = [...prev, newAuthor].sort((a, b) => a.full_name.localeCompare(b.full_name));
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('chromadiaries_authors', JSON.stringify(updated));
+      }
+      return updated;
+    });
+
+    if (isSupabaseConfigured()) {
+      const supabase = createClient();
+      if (supabase) {
+        supabase.from('authors').insert([newAuthor]).then(({ error }) => {
+          if (error && error.code !== 'PGRST205') {
+            console.warn('Supabase addAuthor notice:', error.message);
+          }
+        });
+      }
+    }
+
+    return newAuthor;
+  };
+
+  const updateAuthor = async (id: string, updates: Partial<AuthorProfile>): Promise<boolean> => {
+    const nowIso = new Date().toISOString();
+    setAuthors((prev) => {
+      const updated = prev
+        .map((a) => (a.id === id ? { ...a, ...updates, updated_at: nowIso } : a))
+        .sort((a, b) => a.full_name.localeCompare(b.full_name));
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('chromadiaries_authors', JSON.stringify(updated));
+      }
+      return updated;
+    });
+
+    if (isSupabaseConfigured()) {
+      const supabase = createClient();
+      if (supabase) {
+        supabase
+          .from('authors')
+          .update({ ...updates, updated_at: nowIso })
+          .eq('id', id)
+          .then(({ error }) => {
+            if (error && error.code !== 'PGRST205') {
+              console.warn('Supabase updateAuthor notice:', error.message);
+            }
+          });
+      }
+    }
+
+    return true;
+  };
+
+  const deleteAuthor = async (id: string): Promise<boolean> => {
+    setAuthors((prev) => {
+      const updated = prev.filter((a) => a.id !== id);
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('chromadiaries_authors', JSON.stringify(updated));
+      }
+      return updated;
+    });
+
+    if (isSupabaseConfigured()) {
+      const supabase = createClient();
+      if (supabase) {
+        supabase.from('authors').delete().eq('id', id).then(({ error }) => {
+          if (error && error.code !== 'PGRST205') {
+            console.warn('Supabase deleteAuthor notice:', error.message);
+          }
+        });
+      }
+    }
+
+    return true;
+  };
+
+  const importAuthorsFromTasks = async (): Promise<number> => {
+    const existingNames = new Set(authors.map((a) => a.full_name.trim().toLowerCase()));
+    const toCreate: AuthorProfile[] = [];
+    const nowIso = new Date().toISOString();
+
+    for (const t of tasks) {
+      if (t.is_archived) continue;
+      const rawName = (t.author_name || '').trim();
+      if (!rawName) continue;
+      const key = rawName.toLowerCase();
+      if (existingNames.has(key)) continue;
+      existingNames.add(key);
+      toCreate.push({
+        id: generateUUID(),
+        full_name: rawName,
+        profile_link: t.profile_link || null,
+        country: 'India',
+        is_active: true,
+        created_at: nowIso,
+        updated_at: nowIso,
+      });
+    }
+
+    if (toCreate.length === 0) return 0;
+
+    setAuthors((prev) => {
+      const updated = [...prev, ...toCreate].sort((a, b) => a.full_name.localeCompare(b.full_name));
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('chromadiaries_authors', JSON.stringify(updated));
+      }
+      return updated;
+    });
+
+    if (isSupabaseConfigured()) {
+      const supabase = createClient();
+      if (supabase) {
+        supabase.from('authors').insert(toCreate).then(({ error }) => {
+          if (error && error.code !== 'PGRST205') {
+            console.warn('Supabase importAuthorsFromTasks notice:', error.message);
+          }
+        });
+      }
+    }
+
+    return toCreate.length;
+  };
+
   return (
     <DataContext.Provider
       value={{
@@ -3559,6 +3758,11 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         deleteProgrammeParticipant,
         addProgrammeActivity,
         updateProgrammeControlSettings,
+        authors,
+        addAuthor,
+        updateAuthor,
+        deleteAuthor,
+        importAuthorsFromTasks,
       }}
     >
       {children}

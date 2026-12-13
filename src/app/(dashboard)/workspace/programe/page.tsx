@@ -166,9 +166,12 @@ export default function ProgrammeWorkspacePage() {
     return programmes
       .filter((p) => {
         if (p.is_archived) return false;
-        if (statusFilter === 'paused') {
+        if (statusFilter === 'all') {
+          // Hide Completed programmes from the default All grid; show them only when Completed filter is selected
+          if (p.status?.toLowerCase() === 'completed') return false;
+        } else if (statusFilter === 'paused') {
           if (!p.is_paused) return false;
-        } else if (statusFilter !== 'all' && p.status !== statusFilter) {
+        } else if (p.status !== statusFilter) {
           return false;
         }
         if (categoryFilter !== 'all' && p.category !== categoryFilter) return false;
@@ -448,7 +451,7 @@ export default function ProgrammeWorkspacePage() {
                 onChange={(e) => setStatusFilter(e.target.value)}
                 className="bg-background border border-border rounded-xl px-3 py-2 text-xs text-foreground cursor-pointer"
               >
-                <option value="all">All Statuses</option>
+                <option value="all">All Active Statuses</option>
                 {programmeStatuses.map((s) => (
                   <option key={s.id} value={s.name}>{s.name}</option>
                 ))}

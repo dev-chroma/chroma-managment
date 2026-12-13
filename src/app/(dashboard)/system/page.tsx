@@ -47,6 +47,7 @@ import {
   SystemAuditLog,
   AuditCategory,
 } from '@/lib/services/audit-service';
+import { AuthorsDirectoryManager } from '@/components/system/authors-directory-manager';
 
 const PRESET_COLORS = [
   { label: 'Amber', hex: '#f59e0b' },
@@ -85,7 +86,7 @@ export default function SystemControlPage() {
   } = useData();
 
   const [selectedDeptId, setSelectedDeptId] = useState<string>(departments[0]?.id || '');
-  const [activeTab, setActiveTab] = useState<'statuses' | 'targets' | 'categories' | 'audit' | 'programme'>('categories');
+  const [activeTab, setActiveTab] = useState<'statuses' | 'targets' | 'categories' | 'authors' | 'audit' | 'programme'>('categories');
   const [newCategoryName, setNewCategoryName] = useState('');
   const [categorySuccess, setCategorySuccess] = useState<string | null>(null);
   const [catToDelete, setCatToDelete] = useState<{ deptSlug: string; deptName: string; category: string } | null>(null);
@@ -515,6 +516,15 @@ export default function SystemControlPage() {
           <span>Programme Control Settings</span>
         </button>
         <button
+          onClick={() => setActiveTab('authors')}
+          className={cn(
+            'px-3.5 py-2 rounded-xl transition-all cursor-pointer flex items-center gap-1.5',
+            activeTab === 'authors' ? 'bg-primary text-primary-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'
+          )}
+        >
+          <span>Authors Directory</span>
+        </button>
+        <button
           onClick={() => setActiveTab('audit')}
           className={cn(
             'px-3.5 py-2 rounded-xl transition-all cursor-pointer',
@@ -524,6 +534,9 @@ export default function SystemControlPage() {
           Activity Audit Logs
         </button>
       </div>
+
+      {/* Tab: Authors Directory */}
+      {activeTab === 'authors' && <AuthorsDirectoryManager />}
 
       {/* Tab: Department Categories (Dropdown Settings) */}
       {activeTab === 'categories' && (

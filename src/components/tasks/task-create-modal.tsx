@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import { Department, TaskStatus, Profile } from '@/types/database';
 import { useData } from '@/lib/context/data-context';
 import { X, Sparkles, AlertCircle, FileSpreadsheet } from 'lucide-react';
+import { AuthorAutocompleteInput } from '@/components/common/author-autocomplete-input';
 
 interface TaskCreateModalProps {
   department: Department;
@@ -185,12 +186,15 @@ export function TaskCreateModal({
                 <label className="block font-semibold text-foreground mb-1">
                   Youth Author Name
                 </label>
-                <input
-                  type="text"
+                <AuthorAutocompleteInput
                   value={authorName}
-                  onChange={(e) => setAuthorName(e.target.value)}
-                  placeholder="e.g. Midlaj or Rohan Varma"
-                  className="w-full bg-background border border-border rounded-lg px-3 py-2 text-foreground focus:outline-none focus:ring-1 focus:ring-primary text-xs"
+                  onChange={setAuthorName}
+                  onSelectAuthor={(selectedAuthor) => {
+                    if (selectedAuthor.profile_link) {
+                      setProfileLink(selectedAuthor.profile_link);
+                    }
+                  }}
+                  placeholder="Select author from Control Settings..."
                 />
               </div>
               <div>

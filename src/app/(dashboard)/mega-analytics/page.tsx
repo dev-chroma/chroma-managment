@@ -25,6 +25,7 @@ import {
   Printer,
   FileSpreadsheet,
   Sparkles,
+  FileText,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { subWeeks, addWeeks, format } from 'date-fns';
@@ -32,6 +33,7 @@ import { SummaryCards } from '@/components/dashboard/summary-cards';
 import { ExecutiveTelemetry } from '@/components/analytics/executive-telemetry';
 import { UserAvatar } from '@/components/common/user-avatar';
 import { ProgrammeOperationsAnalysis } from '@/components/analytics/programme-operations-analysis';
+import { WritingsReportBuilder } from '@/components/analytics/writings-report-builder';
 import { exportAnalysisToExcel, exportAnalysisToPdf } from '@/lib/services/export-service';
 
 export default function MegaAnalyticsPage() {
@@ -39,7 +41,7 @@ export default function MegaAnalyticsPage() {
   const { departments, statuses, tasks, weeklyTargets } = useData();
   const { allProfiles, role, user } = useAuth();
 
-  const [activeAnalyticsTab, setActiveAnalyticsTab] = useState<'workload' | 'programme'>('workload');
+  const [activeAnalyticsTab, setActiveAnalyticsTab] = useState<'workload' | 'programme' | 'writings_report'>('workload');
   const [period, setPeriod] = useState<'weekly' | 'monthly' | 'yearly' | 'all'>('weekly');
   const [selectedDeptId, setSelectedDeptId] = useState<string>('all');
   const [targetWeekDate, setTargetWeekDate] = useState<Date>(new Date());
@@ -162,6 +164,18 @@ export default function MegaAnalyticsPage() {
               <Sparkles className="h-3.5 w-3.5 text-purple-500" />
               <span>Programme Operations</span>
             </button>
+            <button
+              onClick={() => setActiveAnalyticsTab('writings_report')}
+              className={cn(
+                'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer',
+                activeAnalyticsTab === 'writings_report'
+                  ? 'bg-card text-foreground shadow-2xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              )}
+            >
+              <FileText className="h-3.5 w-3.5 text-emerald-500" />
+              <span>Writings Report</span>
+            </button>
           </div>
 
           {activeAnalyticsTab === 'workload' && (
@@ -239,6 +253,8 @@ export default function MegaAnalyticsPage() {
 
       {activeAnalyticsTab === 'programme' ? (
         <ProgrammeOperationsAnalysis />
+      ) : activeAnalyticsTab === 'writings_report' ? (
+        <WritingsReportBuilder />
       ) : (
         <>
           {/* On-Time vs Delayed Delivery Audit & Pacing (Section 22) */}

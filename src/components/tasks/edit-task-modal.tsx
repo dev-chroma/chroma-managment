@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { Task, Profile, Department } from '@/types/database';
 import { Edit3, Save, X, Calendar, User, Link as LinkIcon, FileText, Tag } from 'lucide-react';
+import { AuthorAutocompleteInput } from '@/components/common/author-autocomplete-input';
 
 interface EditTaskModalProps {
   task: Task | null;
@@ -216,12 +217,16 @@ export function EditTaskModal({
                     className="w-full bg-background border border-border rounded-xl px-3 py-2 text-foreground focus:ring-1 focus:ring-primary text-xs"
                   />
                 ) : (
-                  <input
-                    type="text"
+                  <AuthorAutocompleteInput
                     value={authorName}
-                    onChange={(e) => setAuthorName(e.target.value)}
-                    placeholder="Author name"
-                    className="w-full bg-background border border-border rounded-xl px-3 py-2 text-foreground focus:ring-1 focus:ring-primary text-xs"
+                    onChange={setAuthorName}
+                    onSelectAuthor={(selectedAuthor) => {
+                      if (selectedAuthor.profile_link) {
+                        setProfileLink(selectedAuthor.profile_link);
+                      }
+                    }}
+                    placeholder="Select author from Control Settings..."
+                    className="rounded-xl"
                   />
                 )}
               </div>

@@ -33,6 +33,7 @@ export function EditTaskModal({
   const [description, setDescription] = useState('');
   const [eventVenue, setEventVenue] = useState('');
   const [fileLink, setFileLink] = useState('');
+  const [googleDocLink, setGoogleDocLink] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -57,6 +58,7 @@ export function EditTaskModal({
       setDescription(task.description || '');
       setEventVenue(task.custom_fields?.event_venue || '');
       setFileLink(task.custom_fields?.file_link || '');
+      setGoogleDocLink(task.custom_fields?.google_doc_link || '');
       setError(null);
     }
   }, [task, categories]);
@@ -83,6 +85,7 @@ export function EditTaskModal({
         custom_fields: {
           ...task.custom_fields,
           category: category.trim(),
+          ...(showAuthorAndLink ? { google_doc_link: googleDocLink.trim() } : {}),
           ...(department?.slug === 'programe' ? { event_venue: eventVenue.trim() } : {}),
           ...(department?.slug === 'media' ? { file_link: fileLink.trim() } : {}),
         },
@@ -264,20 +267,38 @@ export function EditTaskModal({
             </div>
           )}
 
-          {/* Profile Link (Editing only) / Event URL (Programe only) */}
+          {/* Profile Link & Google Docs Link (Editing only) / Event URL (Programe only) */}
           {(!department?.slug || department.slug === 'editing' || department.slug === 'programe') && (
-            <div>
-              <label className="block font-semibold text-foreground mb-1 flex items-center gap-1.5">
-                <LinkIcon className="h-3.5 w-3.5 text-primary" />
-                <span>{department?.slug === 'programe' ? 'Program Live Link / Portal URL' : 'Author Profile Link'}</span>
-              </label>
-              <input
-                type="url"
-                value={profileLink}
-                onChange={(e) => setProfileLink(e.target.value)}
-                placeholder="https://www.chromadiaries.in/..."
-                className="w-full bg-background border border-border rounded-xl px-3 py-2 text-foreground font-mono text-[11px] focus:ring-1 focus:ring-primary text-xs"
-              />
+            <div className="space-y-3">
+              <div>
+                <label className="block font-semibold text-foreground mb-1 flex items-center gap-1.5">
+                  <LinkIcon className="h-3.5 w-3.5 text-primary" />
+                  <span>{department?.slug === 'programe' ? 'Program Live Link / Portal URL' : 'Author Profile Link'}</span>
+                </label>
+                <input
+                  type="url"
+                  value={profileLink}
+                  onChange={(e) => setProfileLink(e.target.value)}
+                  placeholder="https://www.chromadiaries.in/..."
+                  className="w-full bg-background border border-border rounded-xl px-3 py-2 text-foreground font-mono text-[11px] focus:ring-1 focus:ring-primary text-xs"
+                />
+              </div>
+
+              {(!department?.slug || department.slug === 'editing') && (
+                <div>
+                  <label className="block font-semibold text-foreground mb-1 flex items-center gap-1.5">
+                    <FileText className="h-3.5 w-3.5 text-primary" />
+                    <span>Google Docs Link</span>
+                  </label>
+                  <input
+                    type="url"
+                    value={googleDocLink}
+                    onChange={(e) => setGoogleDocLink(e.target.value)}
+                    placeholder="https://docs.google.com/document/d/..."
+                    className="w-full bg-background border border-border rounded-xl px-3 py-2 text-foreground font-mono text-[11px] focus:ring-1 focus:ring-primary text-xs"
+                  />
+                </div>
+              )}
             </div>
           )}
 

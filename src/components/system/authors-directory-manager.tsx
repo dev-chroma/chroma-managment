@@ -18,9 +18,13 @@ import {
   X,
   Save,
   BookOpen,
+  FileSpreadsheet,
+  Phone,
+  Calendar,
 } from 'lucide-react';
-import { cn } from '@/lib/utils';
+import { cn, calculateAgeFromDob } from '@/lib/utils';
 import { TwoStepDeleteModal } from '@/components/common/two-step-delete-modal';
+import { BulkImportAuthorsModal } from '@/components/system/bulk-import-authors-modal';
 
 export function AuthorsDirectoryManager() {
   const { authors, tasks, addAuthor, updateAuthor, deleteAuthor, importAuthorsFromTasks } = useData();
@@ -29,10 +33,12 @@ export function AuthorsDirectoryManager() {
   const [notice, setNotice] = useState<string | null>(null);
   const [editingAuthor, setEditingAuthor] = useState<AuthorProfile | null>(null);
   const [deletingAuthor, setDeletingAuthor] = useState<AuthorProfile | null>(null);
+  const [isBulkImportOpen, setIsBulkImportOpen] = useState(false);
 
   // Add / Edit Form fields
   const [fullName, setFullName] = useState('');
   const [penName, setPenName] = useState('');
+  const [dob, setDob] = useState('');
   const [age, setAge] = useState('');
   const [institution, setInstitution] = useState('');
   const [district, setDistrict] = useState('');
@@ -51,6 +57,7 @@ export function AuthorsDirectoryManager() {
     setEditingAuthor(null);
     setFullName('');
     setPenName('');
+    setDob('');
     setAge('');
     setInstitution('');
     setDistrict('');
@@ -65,7 +72,9 @@ export function AuthorsDirectoryManager() {
     setEditingAuthor(author);
     setFullName(author.full_name || '');
     setPenName(author.pen_name || '');
-    setAge(author.age !== null && author.age !== undefined ? String(author.age) : '');
+    setDob(author.dob || '');
+    const resolvedAge = author.age ?? calculateAgeFromDob(author.dob);
+    setAge(resolvedAge !== null && resolvedAge !== undefined ? String(resolvedAge) : '');
     setInstitution(author.institution || '');
     setDistrict(author.district || '');
     setStateName(author.state || '');
@@ -75,15 +84,25 @@ export function AuthorsDirectoryManager() {
     setProfileLink(author.profile_link || '');
   };
 
+  const handleDobChange = (val: string) => {
+    setDob(val);
+    const derived = calculateAgeFromDob(val);
+    if (derived !== null) {
+      setAge(String(derived));
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!fullName.trim()) return;
 
     const parsedAge = age.trim() ? parseInt(age.trim(), 10) : null;
+    const derivedAge = parsedAge && !isNaN(parsedAge) && parsedAge > 0 ? parsedAge : calculateAgeFromDob(dob);
     const payload = {
       full_name: fullName.trim(),
       pen_name: penName.trim() || null,
-      age: parsedAge && !isNaN(parsedAge) && parsedAge > 0 ? parsedAge : null,
+      dob: dob.trim() || null,
+      age: derivedAge,
       institution: institution.trim() || null,
       district: district.trim() || null,
       state: stateName.trim() || null,
@@ -136,7 +155,9 @@ export function AuthorsDirectoryManager() {
         (a.district && a.district.toLowerCase().includes(q)) ||
         (a.state && a.state.toLowerCase().includes(q)) ||
         (a.country && a.country.toLowerCase().includes(q)) ||
-        (a.email && a.email.toLowerCase().includes(q))
+        (a.email && a.email.toLowerCase().includes(q)) ||
+        (a.phone && a.phone.toLowerCase().includes(q)) ||
+        (a.dob && a.dob.toLowerCase().includes(q))
     );
   }, [authors, searchQuery]);
 
@@ -154,14 +175,25 @@ export function AuthorsDirectoryManager() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleImportFromTasks}
-          className="px-3.5 py-2 rounded-xl border border-primary/30 bg-primary/10 hover:bg-primary/20 text-primary text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shrink-0 self-start sm:self-auto"
-        >
-          <Download className="h-3.5 w-3.5" />
-          <span>Import from Existing Writings</span>
-        </button>
+        <div className="flex items-center gap-2 flex-wrap shrink-0 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={() => setIsBulkImportOpen(true)}
+            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-xs"
+          >
+            <FileSpreadsheet className="h-3.5 w-3.5" />
+            <span>Bulk Import Excel / CSV</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleImportFromTasks}
+            className="px-3.5 py-2 rounded-xl border border-primary/30 bg-primary/10 hover:bg-primary/20 text-primary text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span>Import from Existing Writings</span>
+          </button>
+        </div>
       </div>
 
       {notice && (
@@ -206,13 +238,12 @@ export function AuthorsDirectoryManager() {
 
             <div className="grid grid-cols-2 gap-2.5">
               <div>
-                <label className="block font-semibold text-foreground mb-1">Pen Name</label>
+                <label className="block font-semibold text-foreground mb-1">DOB (Date of Birth)</label>
                 <input
-                  type="text"
-                  value={penName}
-                  onChange={(e) => setPenName(e.target.value)}
-                  placeholder="Optional"
-                  className="w-full bg-background border border-border rounded-lg px-3 py-2 text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                  type="date"
+                  value={dob}
+                  onChange={(e) => handleDobChange(e.target.value)}
+                  className="w-full bg-background border border-border rounded-lg px-2.5 py-2 text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
                 />
               </div>
               <div>
@@ -223,14 +254,25 @@ export function AuthorsDirectoryManager() {
                   max={30}
                   value={age}
                   onChange={(e) => setAge(e.target.value)}
-                  placeholder="e.g. 15"
+                  placeholder="Auto from DOB"
                   className="w-full bg-background border border-border rounded-lg px-3 py-2 text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
                 />
               </div>
             </div>
 
             <div>
-              <label className="block font-semibold text-foreground mb-1">Institution / School / College</label>
+              <label className="block font-semibold text-foreground mb-1">Pen Name</label>
+              <input
+                type="text"
+                value={penName}
+                onChange={(e) => setPenName(e.target.value)}
+                placeholder="Optional"
+                className="w-full bg-background border border-border rounded-lg px-3 py-2 text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+              />
+            </div>
+
+            <div>
+              <label className="block font-semibold text-foreground mb-1">School / Institution</label>
               <input
                 type="text"
                 value={institution}
@@ -355,9 +397,9 @@ export function AuthorsDirectoryManager() {
               <table className="w-full text-left text-xs border-collapse">
                 <thead>
                   <tr className="border-b border-border text-[10px] uppercase tracking-wider text-muted-foreground font-bold">
-                    <th className="py-2.5 px-3">Author</th>
-                    <th className="py-2.5 px-3 text-center">Age</th>
-                    <th className="py-2.5 px-3">Institution &amp; Location</th>
+                    <th className="py-2.5 px-3">Author &amp; Contact</th>
+                    <th className="py-2.5 px-3 text-center">DOB / Age</th>
+                    <th className="py-2.5 px-3">School &amp; Location</th>
                     <th className="py-2.5 px-3 text-center">Writings</th>
                     <th className="py-2.5 px-3 text-right">Actions</th>
                   </tr>
@@ -366,6 +408,7 @@ export function AuthorsDirectoryManager() {
                   {filteredAuthors.map((author) => {
                     const count = writingsCountMap.get(author.full_name.trim().toLowerCase()) || 0;
                     const loc = [author.district, author.state, author.country].filter(Boolean).join(', ');
+                    const displayAge = author.age ?? calculateAgeFromDob(author.dob);
                     return (
                       <tr
                         key={author.id}
@@ -392,12 +435,32 @@ export function AuthorsDirectoryManager() {
                           {author.pen_name && (
                             <div className="text-[10px] text-muted-foreground">Pen: {author.pen_name}</div>
                           )}
+                          {author.phone && (
+                            <div className="text-[10px] text-muted-foreground flex items-center gap-1">
+                              <Phone className="h-2.5 w-2.5 shrink-0" />
+                              <span>{author.phone}</span>
+                            </div>
+                          )}
                           {author.email && (
                             <div className="text-[10px] text-muted-foreground">{author.email}</div>
                           )}
                         </td>
-                        <td className="py-3 px-3 text-center font-mono font-semibold">
-                          {author.age ? `${author.age}y` : '—'}
+                        <td className="py-3 px-3 text-center font-mono">
+                          {author.dob ? (
+                            <div className="space-y-0.5">
+                              <div className="text-[11px] font-semibold text-foreground flex items-center justify-center gap-1">
+                                <Calendar className="h-2.5 w-2.5 text-muted-foreground" />
+                                <span>{author.dob}</span>
+                              </div>
+                              {displayAge && (
+                                <div className="text-[10px] text-muted-foreground">{displayAge} yrs</div>
+                              )}
+                            </div>
+                          ) : displayAge ? (
+                            <span className="font-semibold">{displayAge}y</span>
+                          ) : (
+                            '—'
+                          )}
                         </td>
                         <td className="py-3 px-3">
                           {author.institution && (
@@ -460,6 +523,24 @@ export function AuthorsDirectoryManager() {
           )}
         </div>
       </div>
+
+      {isBulkImportOpen && (
+        <BulkImportAuthorsModal
+          isOpen={isBulkImportOpen}
+          onClose={() => setIsBulkImportOpen(false)}
+          onSuccess={({ added, updated, skipped }) => {
+            const parts: string[] = [];
+            if (added > 0) parts.push(`${added} added`);
+            if (updated > 0) parts.push(`${updated} updated`);
+            if (skipped > 0) parts.push(`${skipped} skipped`);
+            showNotice(
+              parts.length > 0
+                ? `Bulk author import complete: ${parts.join(', ')}.`
+                : 'No new authors were imported.'
+            );
+          }}
+        />
+      )}
 
       {deletingAuthor && (
         <TwoStepDeleteModal

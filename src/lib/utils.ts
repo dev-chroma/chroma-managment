@@ -37,3 +37,20 @@ export function sortTasksDescending<T extends { auto_id?: string | null; created
   const bTime = b.created_at ? new Date(b.created_at).getTime() : 0;
   return bTime - aTime;
 }
+
+/**
+ * Computes age in full years from a Date of Birth string (e.g. YYYY-MM-DD).
+ */
+export function calculateAgeFromDob(dob?: string | null): number | null {
+  if (!dob || !dob.trim()) return null;
+  const parsed = new Date(dob.trim());
+  if (isNaN(parsed.getTime())) return null;
+
+  const today = new Date();
+  let age = today.getFullYear() - parsed.getFullYear();
+  const monthDiff = today.getMonth() - parsed.getMonth();
+  if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < parsed.getDate())) {
+    age--;
+  }
+  return age >= 1 && age <= 120 ? age : null;
+}

@@ -17,6 +17,7 @@ import {
   exportDebtGroupInvoicePdf,
   exportSingleDebtInvoicePdf,
   exportAllDebtInvoicesPdf,
+  exportBillsVouchersToExcel,
 } from '@/lib/services/export-service';
 import {
   Wallet,
@@ -47,10 +48,12 @@ import {
   Copy,
   Check,
   Scale,
+  Receipt,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { format } from 'date-fns';
 import { TwoStepDeleteModal } from '@/components/common/two-step-delete-modal';
+import { BillsVouchersTab, BillsVouchersLaunchRequest, formatBillNoLabel } from '@/components/finance/bills-vouchers-tab';
 
 const FALLBACK_SHEET_URL = 'https://docs.google.com/spreadsheets/d/1564XeP3YF0o7KzM26-QQjamjNal19tL-hl_nSFv0p9M/edit?pli=1&gid=1406636620#gid=1406636620';
 
@@ -82,7 +85,114 @@ function resolveSheet(ss, requested) {
   );
 }
 
+var DEFAULT_BILLS_FOLDER_ID = '1tdLOSg4uDgDdD99Y3cgkdVMVs163ErDS';
+
+function getBillsFolder(folderId) {
+  var targetId = String(folderId || DEFAULT_BILLS_FOLDER_ID).trim();
+  if (targetId) {
+    try {
+      return DriveApp.getFolderById(targetId);
+    } catch (e) {}
+  }
+  var folders = DriveApp.getFoldersByName('ChromaDiaries Bills');
+  if (folders.hasNext()) return folders.next();
+  return DriveApp.createFolder('ChromaDiaries Bills');
+}
+
+function normalizeHeaderName(h) {
+  return String(h || '').toLowerCase().replace(/[\\s_.\\-\\/()]/g, '');
+}
+
+function hasColumnArrayFormula(sheet, colIdx) {
+  if (colIdx === undefined || colIdx < 0) return false;
+  var lastR = Math.min(3, Math.max(1, sheet.getLastRow()));
+  for (var r = 1; r <= lastR; r++) {
+    var f = String(sheet.getRange(r, colIdx + 1).getFormula() || '').toLowerCase();
+    if (f.indexOf('arrayformula') >= 0) return true;
+  }
+  return false;
+}
+
+function buildLedgerRowValues(sheet, row, targetRowIndex) {
+  var lastCol = Math.max(6, sheet.getLastColumn());
+  var headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(normalizeHeaderName);
+  var arr = [];
+  for (var c = 0; c < headers.length; c++) arr.push('');
+
+  var colMap = {};
+  for (var i = 0; i < headers.length; i++) {
+    if (headers[i]) colMap[headers[i]] = i;
+  }
+
+  var noIdx = colMap['no'] !== undefined ? colMap['no'] : (colMap['sno'] !== undefined ? colMap['sno'] : 0);
+  var dateIdx = colMap['date'] !== undefined ? colMap['date'] : 1;
+  var itemIdx = colMap['item'] !== undefined ? colMap['item'] : (colMap['particulars'] !== undefined ? colMap['particulars'] : 2);
+  var creditIdx = colMap['credit'] !== undefined ? colMap['credit'] : (colMap['income'] !== undefined ? colMap['income'] : 3);
+  var debitIdx = colMap['debit'] !== undefined ? colMap['debit'] : (colMap['expense'] !== undefined ? colMap['expense'] : 4);
+  var remarkIdx = colMap['remark'] !== undefined ? colMap['remark'] : (colMap['remarks'] !== undefined ? colMap['remarks'] : 5);
+  var billIdx = colMap['billno'] !== undefined ? colMap['billno'] : (colMap['billid'] !== undefined ? colMap['billid'] : colMap['bill']);
+
+  arr[noIdx] = row.serial_no || '';
+  arr[dateIdx] = row.date || '';
+  arr[itemIdx] = row.item || '';
+  arr[creditIdx] = row.credit || '';
+  arr[debitIdx] = row.debit || '';
+  arr[remarkIdx] = row.remark || '';
+
+  if (billIdx !== undefined) {
+    var hasArray = hasColumnArrayFormula(sheet, billIdx);
+    var existingFormula = targetRowIndex ? String(sheet.getRange(targetRowIndex, billIdx + 1).getFormula() || '') : '';
+    if (hasArray || existingFormula) {
+      // Preserve sheet formula in Bill.No column
+      if (billIdx === arr.length - 1 && !targetRowIndex) {
+        arr.pop();
+      } else {
+        arr[billIdx] = existingFormula || '';
+      }
+    } else {
+      arr[billIdx] = row.bill_no || '';
+    }
+  }
+  return arr;
+}
+
 function doGet(e) {
+  var action = (e && e.parameter && e.parameter.action) ? e.parameter.action : '';
+  if (action === 'list_drive_bills') {
+    var folderId = (e && e.parameter && e.parameter.folderId) ? e.parameter.folderId : DEFAULT_BILLS_FOLDER_ID;
+    var folder = getBillsFolder(folderId);
+    var filesIter = folder.getFiles();
+    var files = [];
+    while (filesIter.hasNext()) {
+      var f = filesIter.next();
+      files.push({
+        id: f.getId(),
+        name: f.getName(),
+        url: f.getUrl(),
+        mimeType: f.getMimeType(),
+        size: f.getSize(),
+        updatedAt: f.getLastUpdated().toISOString()
+      });
+    }
+    return ContentService.createTextOutput(JSON.stringify({ success: true, folderName: folder.getName(), files: files }))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+  if (action === 'retrieve_bill_from_drive') {
+    var fileId = (e && e.parameter && e.parameter.fileId) ? e.parameter.fileId : '';
+    var file = DriveApp.getFileById(fileId);
+    var blob = file.getBlob();
+    var base64 = Utilities.base64Encode(blob.getBytes());
+    var mime = blob.getContentType();
+    return ContentService.createTextOutput(JSON.stringify({
+      success: true,
+      fileId: file.getId(),
+      fileName: file.getName(),
+      mimeType: mime,
+      fileUrl: file.getUrl(),
+      dataUrl: 'data:' + mime + ';base64,' + base64
+    })).setMimeType(ContentService.MimeType.JSON);
+  }
+
   var reqSheet = (e && e.parameter && e.parameter.sheet) ? e.parameter.sheet : 'Income & Expense';
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sheet = resolveSheet(ss, reqSheet);
@@ -257,19 +367,32 @@ function doPost(e) {
         .setMimeType(ContentService.MimeType.JSON);
     }
 
+    if (body.action === 'save_bill_to_drive') {
+      var billsFolder = getBillsFolder(body.folderId || DEFAULT_BILLS_FOLDER_ID);
+      var cleanBase64 = String(body.base64Data || '').replace(/^data:[^;]+;base64,/, '');
+      var rawBytes = Utilities.base64Decode(cleanBase64);
+      var billBlob = Utilities.newBlob(rawBytes, body.mimeType || 'image/jpeg', body.fileName || 'ChromaDiaries_Bill.jpg');
+      var savedFile = billsFolder.createFile(billBlob);
+      try {
+        savedFile.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+      } catch (shareErr) {}
+      return ContentService.createTextOutput(JSON.stringify({
+        success: true,
+        fileId: savedFile.getId(),
+        fileUrl: savedFile.getUrl(),
+        fileName: savedFile.getName(),
+        folderName: billsFolder.getName(),
+        savedAt: new Date().toISOString()
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+
     if (body.action === 'push' || body.action === 'sync_all') {
       var ledgerSheet = resolveSheet(ss, body.sheet || 'Income & Expense');
       if (body.rows && Array.isArray(body.rows)) {
         body.rows.forEach(function(row) {
-          ledgerSheet.appendRow([
-            row.serial_no || '',
-            row.date || '',
-            row.item || '',
-            row.credit || '',
-            row.debit || '',
-            row.remark || ''
-          ]);
+          ledgerSheet.appendRow(buildLedgerRowValues(ledgerSheet, row));
         });
+        SpreadsheetApp.flush();
       }
       return ContentService.createTextOutput(JSON.stringify({ success: true, sheet: ledgerSheet.getName() }))
         .setMimeType(ContentService.MimeType.JSON);
@@ -280,27 +403,26 @@ function doPost(e) {
       var prev = body.prevEntry || {};
       var entry = body.entry || {};
       var lData = updSheet.getDataRange().getValues();
+      var uHeaders = (lData[0] || []).map(normalizeHeaderName);
+      var uNoIdx = uHeaders.indexOf('no') >= 0 ? uHeaders.indexOf('no') : (uHeaders.indexOf('sno') >= 0 ? uHeaders.indexOf('sno') : 0);
+      var uItemIdx = uHeaders.indexOf('item') >= 0 ? uHeaders.indexOf('item') : (uHeaders.indexOf('particulars') >= 0 ? uHeaders.indexOf('particulars') : 2);
+      var uCreditIdx = uHeaders.indexOf('credit') >= 0 ? uHeaders.indexOf('credit') : (uHeaders.indexOf('income') >= 0 ? uHeaders.indexOf('income') : 3);
+      var uDebitIdx = uHeaders.indexOf('debit') >= 0 ? uHeaders.indexOf('debit') : (uHeaders.indexOf('expense') >= 0 ? uHeaders.indexOf('expense') : 4);
       var prevSerial = prev.serial_no !== undefined && prev.serial_no !== null && prev.serial_no !== '' ? Number(prev.serial_no) : null;
       var prevItem = String(prev.item || '').trim().toLowerCase();
       var prevDebit = prev.debit !== undefined && prev.debit !== null ? Number(prev.debit) : null;
       var prevCredit = prev.credit !== undefined && prev.credit !== null ? Number(prev.credit) : null;
       var updatedRow = -1;
       for (var u = 1; u < lData.length; u++) {
-        var rSerial = String(lData[u][0] || '').trim() !== '' ? Number(lData[u][0]) : null;
-        var rItem = String(lData[u][2] || '').trim().toLowerCase();
-        var rCredit = String(lData[u][3] || '').trim() !== '' ? Number(lData[u][3]) : null;
-        var rDebit = String(lData[u][4] || '').trim() !== '' ? Number(lData[u][4]) : null;
+        var rSerial = String(lData[u][uNoIdx] || '').trim() !== '' ? Number(lData[u][uNoIdx]) : null;
+        var rItem = String(lData[u][uItemIdx] || '').trim().toLowerCase();
+        var rCredit = String(lData[u][uCreditIdx] || '').trim() !== '' ? Number(lData[u][uCreditIdx]) : null;
+        var rDebit = String(lData[u][uDebitIdx] || '').trim() !== '' ? Number(lData[u][uDebitIdx]) : null;
         var serialMatch = prevSerial !== null && rSerial === prevSerial;
         var itemMatch = prevItem && rItem === prevItem && (prevDebit === null || rDebit === prevDebit) && (prevCredit === null || rCredit === prevCredit);
         if (serialMatch || (prevSerial === null && itemMatch)) {
-          updSheet.getRange(u + 1, 1, 1, 6).setValues([[
-            entry.serial_no || '',
-            entry.date || '',
-            entry.item || '',
-            entry.credit || '',
-            entry.debit || '',
-            entry.remark || ''
-          ]]);
+          var newVals = buildLedgerRowValues(updSheet, entry, u + 1);
+          updSheet.getRange(u + 1, 1, 1, newVals.length).setValues([newVals]);
           updatedRow = u + 1;
           break;
         }
@@ -313,16 +435,21 @@ function doPost(e) {
       var delLedgerSheet = resolveSheet(ss, body.sheet || 'Income & Expense');
       var target = body.entry || {};
       var dlData = delLedgerSheet.getDataRange().getValues();
+      var dHeaders = (dlData[0] || []).map(normalizeHeaderName);
+      var dNoIdx = dHeaders.indexOf('no') >= 0 ? dHeaders.indexOf('no') : (dHeaders.indexOf('sno') >= 0 ? dHeaders.indexOf('sno') : 0);
+      var dItemIdx = dHeaders.indexOf('item') >= 0 ? dHeaders.indexOf('item') : (dHeaders.indexOf('particulars') >= 0 ? dHeaders.indexOf('particulars') : 2);
+      var dCreditIdx = dHeaders.indexOf('credit') >= 0 ? dHeaders.indexOf('credit') : (dHeaders.indexOf('income') >= 0 ? dHeaders.indexOf('income') : 3);
+      var dDebitIdx = dHeaders.indexOf('debit') >= 0 ? dHeaders.indexOf('debit') : (dHeaders.indexOf('expense') >= 0 ? dHeaders.indexOf('expense') : 4);
       var tSerial = target.serial_no !== undefined && target.serial_no !== null && target.serial_no !== '' ? Number(target.serial_no) : null;
       var tItem = String(target.item || '').trim().toLowerCase();
       var tDebit = target.debit !== undefined && target.debit !== null ? Number(target.debit) : null;
       var tCredit = target.credit !== undefined && target.credit !== null ? Number(target.credit) : null;
       var deletedLedger = false;
       for (var dl = dlData.length - 1; dl >= 1; dl--) {
-        var dlSerial = String(dlData[dl][0] || '').trim() !== '' ? Number(dlData[dl][0]) : null;
-        var dlItem = String(dlData[dl][2] || '').trim().toLowerCase();
-        var dlCredit = String(dlData[dl][3] || '').trim() !== '' ? Number(dlData[dl][3]) : null;
-        var dlDebit = String(dlData[dl][4] || '').trim() !== '' ? Number(dlData[dl][4]) : null;
+        var dlSerial = String(dlData[dl][dNoIdx] || '').trim() !== '' ? Number(dlData[dl][dNoIdx]) : null;
+        var dlItem = String(dlData[dl][dItemIdx] || '').trim().toLowerCase();
+        var dlCredit = String(dlData[dl][dCreditIdx] || '').trim() !== '' ? Number(dlData[dl][dCreditIdx]) : null;
+        var dlDebit = String(dlData[dl][dDebitIdx] || '').trim() !== '' ? Number(dlData[dl][dDebitIdx]) : null;
         var sMatch = tSerial !== null && dlSerial === tSerial;
         var iMatch = tItem && dlItem === tItem && (tDebit === null || dlDebit === tDebit) && (tCredit === null || dlCredit === tCredit);
         if (sMatch || (tSerial === null && iMatch)) {
@@ -367,6 +494,7 @@ export default function FinancialWorkspacePage() {
     deleteDebtEntry,
     syncDebtsFromSheet,
     pushDebtsToSheet,
+    billsVouchers,
   } = useData();
 
   const connectedSheetUrl = sheetConfig.google_sheet_url || FALLBACK_SHEET_URL;
@@ -386,14 +514,16 @@ export default function FinancialWorkspacePage() {
   const { role, user } = useAuth();
 
   // Financial Controller Check: Owner OR Financial Department Admin
-  const isFinancialController =
+  const isFinancialController = Boolean(
     role === 'owner' ||
-    user?.email === 'admin@chromadiaries.in' ||
-    user?.email === 'finance@chromadiaries.in' ||
-    (role === 'admin' && user?.department_id?.startsWith('d6666666'));
+      user?.email === 'admin@chromadiaries.in' ||
+      user?.email === 'finance@chromadiaries.in' ||
+      (role === 'admin' && user?.department_id?.startsWith('d6666666'))
+  );
 
   // Active Main Tab
-  const [activeTab, setActiveTab] = useState<'ledger' | 'holdings' | 'donations' | 'debt' | 'verification'>('ledger');
+  const [activeTab, setActiveTab] = useState<'ledger' | 'holdings' | 'donations' | 'debt' | 'bills'>('ledger');
+  const [billsLaunchRequest, setBillsLaunchRequest] = useState<BillsVouchersLaunchRequest | null>(null);
 
   // Search & Filter State
   const [ledgerSearch, setLedgerSearch] = useState('');
@@ -422,12 +552,6 @@ export default function FinancialWorkspacePage() {
   const [isSyncingDebt, setIsSyncingDebt] = useState<'pull' | 'push' | null>(null);
   const [debtSyncFeedback, setDebtSyncFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [hasAutoSyncedDebt, setHasAutoSyncedDebt] = useState(false);
-
-  // Student Verification Portal Search
-  const [portalSearch, setPortalSearch] = useState('');
-  const [portalSheetFilter, setPortalSheetFilter] = useState<'all' | 'SS1' | 'SS2'>('all');
-  const [portalPaymentFilter, setPortalPaymentFilter] = useState<'all' | 'paid' | 'partial' | 'pending'>('all');
-  const [portalAdditionFilter, setPortalAdditionFilter] = useState<'all' | 'Added' | 'Not Added'>('all');
 
   // Modals state
   const [deleteTarget, setDeleteTarget] = useState<{
@@ -570,6 +694,47 @@ export default function FinancialWorkspacePage() {
     return existing.length > 0 ? Math.max(...existing) + 1 : 1;
   }, [ledgerEntries]);
 
+  const normalizeBillLookupKey = (val?: string | null): string => {
+    const s = String(val || '').trim();
+    if (!s) return '';
+    const numMatch = s.match(/(\d+)$/);
+    if (/^(bill\.?\s*no[\s\-:]*)?\d+$/i.test(s) && numMatch) {
+      return String(parseInt(numMatch[1], 10));
+    }
+    return s.toLowerCase();
+  };
+
+  // Next sequential Bill.No across both Ledger & Bills/Vouchers (e.g. 'Bill.No - 01', 'Bill.No - 02', ...)
+  const nextAutoBillNo = useMemo(() => {
+    let maxNum = 0;
+    ledgerEntries.forEach((e) => {
+      const m = String(e.bill_no || '').match(/(\d+)/);
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (!isNaN(n) && n > maxNum) maxNum = n;
+      }
+    });
+    billsVouchers.forEach((b) => {
+      const m = String(b.bill_no || '').match(/(\d+)/);
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (!isNaN(n) && n > maxNum) maxNum = n;
+      }
+    });
+    return `Bill.No - ${String(maxNum + 1).padStart(2, '0')}`;
+  }, [ledgerEntries, billsVouchers]);
+
+  // Lookup Bill / Voucher card by Bill.No
+  const billRecordByNo = useMemo(() => {
+    const map = new Map<string, (typeof billsVouchers)[number]>();
+    billsVouchers.forEach((b) => {
+      const key = normalizeBillLookupKey(b.bill_no);
+      if (!key) return;
+      if (!map.has(key)) map.set(key, b);
+    });
+    return map;
+  }, [billsVouchers]);
+
   // Filtered ledger rows
   const filteredLedger = useMemo(() => {
     return ledgerEntries.filter((e) => {
@@ -581,6 +746,7 @@ export default function FinancialWorkspacePage() {
         e.item?.toLowerCase().includes(q) ||
         e.remark?.toLowerCase().includes(q) ||
         e.date?.includes(q) ||
+        (e.bill_no && String(e.bill_no).toLowerCase().includes(q)) ||
         (e.serial_no && e.serial_no.toString().includes(q))
       );
     });
@@ -681,23 +847,6 @@ export default function FinancialWorkspacePage() {
       );
     });
   }, [activeDonationsList, donationSearch, donationStatusFilter, donationAdditionFilter]);
-
-  // Filtered list for dedicated Student Verification Portal
-  const verificationResults = useMemo(() => {
-    return studentDonations.filter((d) => {
-      if (portalSheetFilter !== 'all' && d.sheet_name !== portalSheetFilter) return false;
-      if (portalPaymentFilter !== 'all' && d.status !== portalPaymentFilter) return false;
-      if (portalAdditionFilter !== 'all' && d.addition_status !== portalAdditionFilter) return false;
-      if (!portalSearch.trim()) return true;
-      const q = portalSearch.toLowerCase();
-      return (
-        d.student_name?.toLowerCase().includes(q) ||
-        (d.admission_no && String(d.admission_no).toLowerCase().includes(q)) ||
-        d.receipt_no?.toLowerCase().includes(q) ||
-        d.student_id?.toLowerCase().includes(q)
-      );
-    });
-  }, [studentDonations, portalSearch, portalSheetFilter, portalPaymentFilter, portalAdditionFilter]);
 
   // Auto-pull Ledger strictly from Google Sheet on Finance page load/refresh
   useEffect(() => {
@@ -1049,7 +1198,7 @@ export default function FinancialWorkspacePage() {
 
           <button
             onClick={() => {
-              if (activeTab === 'donations' || activeTab === 'verification') {
+              if (activeTab === 'donations') {
                 exportAllStudentReceiptsPdf(filteredDonations, `ChromaDiaries_Donation_Receipts_${donationSheetTab.toUpperCase()}`);
               } else if (activeTab === 'debt') {
                 const label = debtTypeFilter === 'all' ? 'All Debt & Credit Types' : debtTypeFilter;
@@ -1060,7 +1209,7 @@ export default function FinancialWorkspacePage() {
             }}
             className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-border bg-card hover:bg-muted text-foreground text-xs font-semibold transition-colors cursor-pointer"
             title={
-              activeTab === 'donations' || activeTab === 'verification'
+              activeTab === 'donations'
                 ? 'Export All Student Receipts as PDF'
                 : activeTab === 'debt'
                 ? 'Print Debt & Credit Statement by Type'
@@ -1069,7 +1218,7 @@ export default function FinancialWorkspacePage() {
           >
             <Printer className="h-3.5 w-3.5 text-primary" />
             <span>
-              {activeTab === 'donations' || activeTab === 'verification'
+              {activeTab === 'donations'
                 ? 'Export Receipts (PDF)'
                 : activeTab === 'debt'
                 ? 'Print Debt (PDF)'
@@ -1079,10 +1228,12 @@ export default function FinancialWorkspacePage() {
 
           <button
             onClick={() => {
-              if (activeTab === 'donations' || activeTab === 'verification') {
+              if (activeTab === 'donations') {
                 exportStudentDonationsToExcel(filteredDonations);
               } else if (activeTab === 'debt') {
                 exportDebtsToExcel(filteredDebts, debtTypeFilter === 'all' ? 'All_Types' : debtTypeFilter);
+              } else if (activeTab === 'bills') {
+                exportBillsVouchersToExcel(billsVouchers);
               } else {
                 exportLedgerToExcel(ledgerEntries);
               }
@@ -1247,16 +1398,19 @@ export default function FinancialWorkspacePage() {
         </button>
 
         <button
-          onClick={() => setActiveTab('verification')}
+          onClick={() => setActiveTab('bills')}
           className={cn(
             'flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold transition-all cursor-pointer shrink-0',
-            activeTab === 'verification'
+            activeTab === 'bills'
               ? 'bg-primary text-primary-foreground shadow-xs'
               : 'text-muted-foreground hover:bg-muted hover:text-foreground'
           )}
         >
-          <Search className="h-4 w-4" />
-          <span>Student Verification & Receipts Portal</span>
+          <Receipt className="h-4 w-4" />
+          <span>Bills &amp; Vouchers</span>
+          <span className={cn('text-[10px] px-1.5 py-0.5 rounded-full font-mono', activeTab === 'bills' ? 'bg-white/20 text-white' : 'bg-muted text-muted-foreground')}>
+            {billsVouchers.length}
+          </span>
         </button>
       </div>
 
@@ -1381,8 +1535,9 @@ export default function FinancialWorkspacePage() {
                 <thead>
                   <tr className="bg-emerald-950/80 text-emerald-100 font-bold border-b border-emerald-900/30 text-[11px]">
                     <th className="py-2.5 px-3 w-16 text-center">N.o</th>
+                    <th className="py-2.5 px-3 w-28 text-center">Bill.No</th>
                     <th className="py-2.5 px-4 w-28">Date</th>
-                    <th className="py-2.5 px-4 min-w-[220px]">Item</th>
+                    <th className="py-2.5 px-4 min-w-[200px]">Item</th>
                     <th className="py-2.5 px-4 text-right w-28">Credit (₹)</th>
                     <th className="py-2.5 px-4 text-right w-28">Debit (₹)</th>
                     <th className="py-2.5 px-4 min-w-[160px]">Remark</th>
@@ -1392,7 +1547,7 @@ export default function FinancialWorkspacePage() {
                 <tbody className="divide-y divide-border/60">
                   {filteredLedger.length === 0 ? (
                     <tr>
-                      <td colSpan={isFinancialController ? 7 : 6} className="py-12 text-center text-muted-foreground text-xs">
+                      <td colSpan={isFinancialController ? 8 : 7} className="py-12 text-center text-muted-foreground text-xs">
                         {isSyncing ? (
                           <span className="inline-flex items-center gap-2 font-semibold text-foreground">
                             <RefreshCw className="h-4 w-4 animate-spin text-primary" />
@@ -1404,7 +1559,12 @@ export default function FinancialWorkspacePage() {
                       </td>
                     </tr>
                   ) : (
-                    filteredLedger.map((row, idx) => (
+                    filteredLedger.map((row, idx) => {
+                      const billRaw = String(row.bill_no || '').trim();
+                      const billDisplay = billRaw ? formatBillNoLabel(billRaw) : '';
+                      const billKey = normalizeBillLookupKey(billRaw);
+                      const matchedBillRec = billKey ? billRecordByNo.get(billKey) : undefined;
+                      return (
                       <tr
                         key={row.id}
                         className={cn(
@@ -1414,6 +1574,49 @@ export default function FinancialWorkspacePage() {
                       >
                         <td className="py-2.5 px-3 text-center font-mono font-bold text-muted-foreground text-[11px]">
                           {row.serial_no !== null && row.serial_no !== undefined ? row.serial_no : ''}
+                        </td>
+                        <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                          {billDisplay ? (
+                            matchedBillRec ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveTab('bills');
+                                  setBillsLaunchRequest({
+                                    mode: matchedBillRec.record_type,
+                                    billNo: billDisplay,
+                                    viewRecordId: matchedBillRec.id,
+                                  });
+                                }}
+                                className="px-2.5 py-0.5 rounded-md font-mono font-bold text-[10px] bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25 cursor-pointer transition-all"
+                                title={`Open ${matchedBillRec.record_type === 'voucher' ? 'Voucher' : 'Bill'} (${billDisplay})`}
+                              >
+                                {billDisplay}
+                              </button>
+                            ) : isFinancialController ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveTab('bills');
+                                  setBillsLaunchRequest({
+                                    mode: 'bill',
+                                    billNo: billDisplay,
+                                    ledgerEntry: row,
+                                  });
+                                }}
+                                className="px-2.5 py-0.5 rounded-md font-mono font-bold text-[10px] bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 hover:bg-amber-500/25 cursor-pointer transition-all"
+                                title={`Create Bill or Voucher for ${billDisplay}`}
+                              >
+                                {billDisplay}
+                              </button>
+                            ) : (
+                              <span className="px-2.5 py-0.5 rounded-md font-mono font-bold text-[10px] bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                                {billDisplay}
+                              </span>
+                            )
+                          ) : (
+                            <span className="text-muted-foreground/50">—</span>
+                          )}
                         </td>
                         <td className="py-2.5 px-4 font-mono text-[11px] text-foreground">
                           {row.date}
@@ -1471,13 +1674,14 @@ export default function FinancialWorkspacePage() {
                           </td>
                         )}
                       </tr>
-                    ))
+                    );
+                    })
                   )}
                 </tbody>
                 {/* Table Footer Totals */}
                 <tfoot>
                   <tr className="bg-muted/40 font-bold border-t-2 border-border text-xs text-foreground">
-                    <td colSpan={3} className="py-3 px-4 text-right text-muted-foreground uppercase text-[10px] tracking-wider">
+                    <td colSpan={4} className="py-3 px-4 text-right text-muted-foreground uppercase text-[10px] tracking-wider">
                       Ledger Totals:
                     </td>
                     <td className="py-3 px-4 text-right text-emerald-600 dark:text-emerald-400 font-mono text-sm">
@@ -2136,173 +2340,14 @@ export default function FinancialWorkspacePage() {
       )}
 
       {/* ===================================================================== */}
-      {/* TAB 4: STUDENT VERIFICATION & RECEIPTS PORTAL                          */}
+      {/* TAB 4: BILLS & VOUCHERS TAB                                           */}
       {/* ===================================================================== */}
-      {activeTab === 'verification' && (
-        <div className="space-y-6">
-          {/* Search Hero Banner */}
-          <div className="p-6 rounded-3xl bg-gradient-to-r from-emerald-600/10 via-teal-600/10 to-sky-600/10 border border-emerald-500/20 space-y-4">
-            <div>
-              <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
-                Official Directory Search
-              </span>
-              <h2 className="text-xl md:text-2xl font-extrabold text-foreground mt-0.5">
-                Student Donation Verification & Receipt Portal
-              </h2>
-              <p className="text-xs text-muted-foreground mt-1 max-w-2xl leading-relaxed">
-                Lookup any student by Name or Admission Number (e.g. 1008, 970, Naseef) to inspect their current payment progress, addition status in the ledger, balance due, and issue printable receipts.
-              </p>
-            </div>
-
-            {/* Big Search Input */}
-            <div className="flex flex-col sm:flex-row items-stretch gap-3">
-              <div className="relative flex-1">
-                <Search className="h-5 w-5 absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
-                <input
-                  type="text"
-                  placeholder="Enter Student Name or Admission Number (e.g. 1008, 975, MINHAJ)..."
-                  value={portalSearch}
-                  onChange={(e) => setPortalSearch(e.target.value)}
-                  className="w-full bg-background border-2 border-border/80 focus:border-primary rounded-2xl pl-11 pr-4 py-3 text-sm font-semibold text-foreground focus:outline-none transition-all shadow-xs"
-                />
-              </div>
-
-              <div className="flex items-center gap-2">
-                <select
-                  value={portalSheetFilter}
-                  onChange={(e) => setPortalSheetFilter(e.target.value as any)}
-                  className="bg-background border border-border rounded-xl px-3 py-2 text-xs text-foreground font-semibold"
-                >
-                  <option value="all">All Sheets (SS1 & SS2)</option>
-                  <option value="SS1">SS1 Workspace Sheet</option>
-                  <option value="SS2">SS2 Workspace Sheet</option>
-                </select>
-
-                <select
-                  value={portalPaymentFilter}
-                  onChange={(e) => setPortalPaymentFilter(e.target.value as any)}
-                  className="bg-background border border-border rounded-xl px-3 py-2 text-xs text-foreground font-semibold"
-                >
-                  <option value="all">All Payment Statuses</option>
-                  <option value="paid">Fully Paid</option>
-                  <option value="partial">Partially Paid</option>
-                  <option value="pending">Unpaid / Pending</option>
-                </select>
-              </div>
-            </div>
-          </div>
-
-          {/* Verification Results Cards */}
-          <div className="space-y-3">
-            <div className="flex items-center justify-between text-xs text-muted-foreground px-1">
-              <span>Found <strong>{verificationResults.length}</strong> student records matching your query</span>
-              <button
-                onClick={() => exportAllStudentReceiptsPdf(verificationResults, 'ChromaDiaries_Filtered_Receipts')}
-                className="flex items-center gap-1.5 text-primary font-bold hover:underline cursor-pointer"
-              >
-                <Printer className="h-3.5 w-3.5" />
-                <span>Export Filtered Receipts</span>
-              </button>
-            </div>
-
-            {verificationResults.length === 0 ? (
-              <div className="p-12 text-center rounded-3xl bg-card border border-border text-muted-foreground text-xs space-y-2">
-                <AlertCircle className="h-8 w-8 mx-auto text-muted-foreground/60" />
-                <p className="font-bold text-sm text-foreground">No student matching "{portalSearch}"</p>
-                <p>Check the spelling or try searching with the admission number.</p>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {verificationResults.map((s) => {
-                  const balance = Math.max(0, s.pledged_amount - s.collected_amount);
-                  const isPaid = s.collected_amount >= s.pledged_amount;
-                  const isPartial = s.collected_amount > 0 && !isPaid;
-
-                  return (
-                    <div
-                      key={s.id}
-                      className="p-5 rounded-3xl bg-card border border-border shadow-xs hover:border-primary/40 transition-all flex flex-col justify-between space-y-4"
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <h3 className="font-extrabold text-base text-foreground">{s.student_name}</h3>
-                            <span className="px-2 py-0.5 rounded-md bg-muted text-[10px] font-mono font-bold">
-                              {s.sheet_name || 'SS1'}
-                            </span>
-                          </div>
-                          <div className="text-xs text-muted-foreground mt-0.5 font-mono">
-                            Admission No: <strong className="text-foreground">{s.admission_no || s.student_id || '—'}</strong>
-                          </div>
-                        </div>
-
-                        <div className="flex flex-col items-end gap-1">
-                          <span
-                            className={cn(
-                              'px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase',
-                              isPaid
-                                ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20'
-                                : isPartial
-                                ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20'
-                                : 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/20'
-                            )}
-                          >
-                            {isPaid ? 'Fully Paid' : isPartial ? 'Partially Paid' : 'Unpaid'}
-                          </span>
-                          <span
-                            className={cn(
-                              'px-2 py-0.5 rounded-full text-[9px] font-bold uppercase',
-                              s.addition_status === 'Not Added'
-                                ? 'bg-rose-500/10 text-rose-700 dark:text-rose-300'
-                                : 'bg-sky-500/10 text-sky-700 dark:text-sky-300'
-                            )}
-                          >
-                            {s.addition_status || 'Added'}
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Amounts Grid */}
-                      <div className="grid grid-cols-3 gap-2 bg-muted/30 p-3 rounded-2xl text-center text-xs">
-                        <div>
-                          <span className="text-[10px] text-muted-foreground block">Target</span>
-                          <strong className="text-foreground">₹{s.pledged_amount}</strong>
-                        </div>
-                        <div>
-                          <span className="text-[10px] text-muted-foreground block">Paid</span>
-                          <strong className="text-emerald-600 dark:text-emerald-400">₹{s.collected_amount}</strong>
-                        </div>
-                        <div>
-                          <span className="text-[10px] text-muted-foreground block">Balance Due</span>
-                          <strong className={balance > 0 ? 'text-rose-500' : 'text-emerald-600'}>
-                            {balance > 0 ? `₹${balance}` : '₹0'}
-                          </strong>
-                        </div>
-                      </div>
-
-                      {/* Bottom Footer Actions */}
-                      <div className="flex items-center justify-between pt-2 border-t border-border/80 text-xs">
-                        <span className="text-[11px] text-muted-foreground font-mono">
-                          Receipt: {s.receipt_no || `REC-${s.sheet_name || 'SS'}-${s.admission_no || 'NA'}`}
-                        </span>
-
-                        <div className="flex items-center gap-2">
-                          <button
-                            onClick={() => setReceiptViewingStudent(s)}
-                            className="px-3 py-1.5 rounded-xl bg-primary text-primary-foreground font-bold flex items-center gap-1.5 shadow-2xs cursor-pointer hover:bg-primary/90"
-                          >
-                            <FileText className="h-3.5 w-3.5" />
-                            <span>View / Print Receipt</span>
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </div>
+      {activeTab === 'bills' && (
+        <BillsVouchersTab
+          isFinancialController={isFinancialController}
+          launchRequest={billsLaunchRequest}
+          onClearLaunchRequest={() => setBillsLaunchRequest(null)}
+        />
       )}
 
       {/* ===================================================================== */}
@@ -3319,6 +3364,7 @@ export default function FinancialWorkspacePage() {
                 e.preventDefault();
                 const form = e.currentTarget;
                 const date = (form.elements.namedItem('date') as HTMLInputElement).value;
+                const bill_no = (form.elements.namedItem('bill_no') as HTMLInputElement).value.trim() || null;
                 const item = (form.elements.namedItem('item') as HTMLInputElement).value;
                 const creditStr = (form.elements.namedItem('credit') as HTMLInputElement).value;
                 const debitStr = (form.elements.namedItem('debit') as HTMLInputElement).value;
@@ -3337,6 +3383,7 @@ export default function FinancialWorkspacePage() {
                 if (editingTransaction) {
                   await updateLedgerEntry(editingTransaction.id, {
                     serial_no,
+                    bill_no,
                     date,
                     item,
                     credit,
@@ -3347,6 +3394,7 @@ export default function FinancialWorkspacePage() {
                 } else {
                   await addLedgerEntry({
                     serial_no,
+                    bill_no,
                     date,
                     item,
                     credit,
@@ -3377,7 +3425,18 @@ export default function FinancialWorkspacePage() {
                 </div>
               )}
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-3 gap-3">
+                <div className="space-y-1">
+                  <label className="font-semibold text-foreground">Bill.No</label>
+                  <input
+                    type="text"
+                    name="bill_no"
+                    defaultValue={editingTransaction ? (editingTransaction.bill_no ? formatBillNoLabel(editingTransaction.bill_no) : '') : nextAutoBillNo}
+                    placeholder="Bill.No - 01"
+                    className="w-full bg-background border border-border rounded-xl px-3 py-2 text-foreground font-mono font-bold focus:ring-1 focus:ring-primary"
+                  />
+                </div>
+
                 <div className="space-y-1">
                   <label className="font-semibold text-foreground">Date *</label>
                   <input

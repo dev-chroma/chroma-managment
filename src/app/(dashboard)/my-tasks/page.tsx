@@ -5,6 +5,7 @@ import { useAuth } from '@/lib/context/auth-context';
 import { useData } from '@/lib/context/data-context';
 import { MemberWorkloadBar } from '@/components/tasks/member-workload-bar';
 import { TaskDetailModal } from '@/components/tasks/task-detail-modal';
+import { GoogleDocsButton } from '@/components/tasks/google-docs-button';
 import { getStatusBadgeClasses } from '@/lib/services/status-engine';
 import { isTaskQualifyingFinished } from '@/lib/services/workload-engine';
 import { Task } from '@/types/database';
@@ -212,6 +213,9 @@ export default function MyTasksPage() {
                   </div>
 
                   <div className="shrink-0 flex items-center gap-3">
+                    {deptSlug === 'editing' && (
+                      <GoogleDocsButton url={task.custom_fields?.google_doc_link} />
+                    )}
                     <div className="text-right">
                       <span
                         className={cn('inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-0.5 rounded-full border shadow-2xs', badge.bg, badge.text, badge.border)}

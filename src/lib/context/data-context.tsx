@@ -28,6 +28,7 @@ import {
   ProgrammeParticipant,
   ProgrammeActivity,
   AuthorProfile,
+  BillVoucherRecord,
 } from '@/types/database';
 import {
   INITIAL_DEPARTMENTS,
@@ -153,6 +154,10 @@ interface DataContextType {
   deleteDebtEntry: (id: string) => Promise<boolean>;
   syncDebtsFromSheet: () => Promise<{ success: boolean; count: number; error?: string }>;
   pushDebtsToSheet: () => Promise<{ success: boolean; error?: string }>;
+  billsVouchers: BillVoucherRecord[];
+  addBillVoucher: (record: Omit<BillVoucherRecord, 'id' | 'created_at' | 'updated_at'>) => Promise<BillVoucherRecord>;
+  updateBillVoucher: (id: string, updates: Partial<BillVoucherRecord>) => Promise<boolean>;
+  deleteBillVoucher: (id: string) => Promise<boolean>;
   toggleTaskTodo: (taskId: string, todoId: string) => Promise<boolean>;
   addTaskTodo: (taskId: string, text: string) => Promise<boolean>;
   // Programme Management
@@ -193,6 +198,10 @@ interface DataContextType {
   updateAuthor: (id: string, updates: Partial<AuthorProfile>) => Promise<boolean>;
   deleteAuthor: (id: string) => Promise<boolean>;
   importAuthorsFromTasks: () => Promise<number>;
+  bulkUpsertAuthors: (
+    items: Array<Omit<AuthorProfile, 'id' | 'created_at' | 'updated_at'>>,
+    options?: { updateExisting?: boolean }
+  ) => Promise<{ added: number; updated: number; skipped: number }>;
 }
 
 const DataContext = createContext<DataContextType | undefined>(undefined);
@@ -277,6 +286,19 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   // Financial Workspace States (Ledger is strictly synced ONLY from/to Google Sheet)
   const [ledgerEntries, setLedgerEntries] = useState<LedgerEntry[]>([]);
 
+  const [billsVouchers, setBillsVouchers] = useState<BillVoucherRecord[]>(() => {
+    if (typeof window !== 'undefined') {
+      const stored = localStorage.getItem('chromadiaries_bills_vouchers');
+      if (stored) {
+        try {
+          const parsed = JSON.parse(stored);
+          if (Array.isArray(parsed)) return parsed;
+        } catch {}
+      }
+    }
+    return [];
+  });
+
   const [studentDonations, setStudentDonations] = useState<StudentDonation[]>(() => {
     if (typeof window !== 'undefined') {
       const stored = localStorage.getItem('chromadiaries_student_donations');
@@ -352,7 +374,8 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
               !parsed.apps_script_url ||
               parsed.apps_script_url.includes('AKfycbzFLHRck8uno6AyP9EKg7ej_8un_tZz22_lh0I1IFD0a76ubiPV1XrMYsqbyfefxCpj') ||
               parsed.apps_script_url.includes('AKfycbzgK9hQUjKqtQaEd6mV901X19iF1d0i78NgVQHYsPjWMMImucl-I_Ts3m233N6gOGVY') ||
-              parsed.apps_script_url.includes('AKfycbwxaCy4L62S5NcoiuU3S2K260P0qT5gsdDeiNYrYRFsgSuHzATdF2H4feF7QJmQWfHh')
+              parsed.apps_script_url.includes('AKfycbwxaCy4L62S5NcoiuU3S2K260P0qT5gsdDeiNYrYRFsgSuHzATdF2H4feF7QJmQWfHh') ||
+              parsed.apps_script_url.includes('AKfycbyWGqXxMQw63JVAX1LjJ_RXqIQX-RtoXRZxbpnmQtPEKn9UL2jeLG2z8DolAPRPWkpN')
             ) {
               parsed.apps_script_url = INITIAL_FINANCE_SHEET_CONFIG.apps_script_url;
             }
@@ -606,6 +629,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           supabase.from('programme_participants').select('*'),
           supabase.from('programme_activities').select('*').order('created_at', { ascending: false }),
           supabase.from('authors').select('*').order('full_name', { ascending: true }),
+          supabase.from('bills_vouchers').select('*').order('created_at', { ascending: false }),
         ]);
 
         const [
@@ -708,6 +732,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           ppartRes,
           pactRes,
           authorsRes,
+          billsRes,
         ] = await secondaryPromise;
 
         if (isCancelled) return;
@@ -776,6 +801,14 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           setAuthors(remoteAuthors);
           if (typeof window !== 'undefined') {
             localStorage.setItem('chromadiaries_authors', JSON.stringify(remoteAuthors));
+          }
+        }
+
+        if (!billsRes.error && billsRes.data && billsRes.data.length > 0) {
+          const remoteBills = billsRes.data as BillVoucherRecord[];
+          setBillsVouchers(remoteBills);
+          if (typeof window !== 'undefined') {
+            localStorage.setItem('chromadiaries_bills_vouchers', JSON.stringify(remoteBills));
           }
         }
       } catch (err) {
@@ -2105,7 +2138,15 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           ledgerSheetName: sheetConfig.ledger_sheet_name || 'Income & Expense',
           rows: [newEntry],
         }),
-      }).catch((e) => console.error('Failed to push new entry to sheet webhook:', e));
+      })
+        .then((res) => {
+          if (res.ok) {
+            setTimeout(() => {
+              syncFromGoogleSheet().catch(() => {});
+            }, 800);
+          }
+        })
+        .catch((e) => console.error('Failed to push new entry to sheet webhook:', e));
     }
 
     return newEntry;
@@ -2425,6 +2466,124 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       }
       return updated;
     });
+  };
+
+  // Financial Methods: Bills & Vouchers
+  const addBillVoucher = async (
+    record: Omit<BillVoucherRecord, 'id' | 'created_at' | 'updated_at'>
+  ): Promise<BillVoucherRecord> => {
+    const nowIso = new Date().toISOString();
+    const newRecord: BillVoucherRecord = {
+      ...record,
+      id: generateUUID(),
+      created_by: toValidUUIDOrNull(record.created_by ?? user?.id),
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+
+    setBillsVouchers((prev) => {
+      const updated = [newRecord, ...prev];
+      if (typeof window !== 'undefined') {
+        try {
+          localStorage.setItem('chromadiaries_bills_vouchers', JSON.stringify(updated));
+        } catch {
+          try {
+            const lightweight = updated.map((b) =>
+              b.drive_file_url ? { ...b, attachment_data_url: null } : b
+            );
+            localStorage.setItem('chromadiaries_bills_vouchers', JSON.stringify(lightweight));
+          } catch (err) {
+            console.warn('localStorage bills_vouchers quota notice:', err);
+          }
+        }
+      }
+      return updated;
+    });
+
+    if (isSupabaseConfigured()) {
+      const supabase = createClient();
+      if (supabase) {
+        supabase.from('bills_vouchers').insert([newRecord]).then(({ error }) => {
+          if (error && error.code !== 'PGRST205') {
+            console.warn('Supabase addBillVoucher notice:', error.message);
+            if (newRecord.drive_file_url && newRecord.attachment_data_url) {
+              void supabase
+                .from('bills_vouchers')
+                .insert([{ ...newRecord, attachment_data_url: null }]);
+            }
+          }
+        });
+      }
+    }
+
+    return newRecord;
+  };
+
+  const updateBillVoucher = async (
+    id: string,
+    updates: Partial<BillVoucherRecord>
+  ): Promise<boolean> => {
+    const nowIso = new Date().toISOString();
+    setBillsVouchers((prev) => {
+      const updated = prev.map((b) =>
+        b.id === id ? { ...b, ...updates, updated_at: nowIso } : b
+      );
+      if (typeof window !== 'undefined') {
+        try {
+          localStorage.setItem('chromadiaries_bills_vouchers', JSON.stringify(updated));
+        } catch {
+          try {
+            const lightweight = updated.map((b) =>
+              b.drive_file_url ? { ...b, attachment_data_url: null } : b
+            );
+            localStorage.setItem('chromadiaries_bills_vouchers', JSON.stringify(lightweight));
+          } catch (err) {
+            console.warn('localStorage bills_vouchers quota notice:', err);
+          }
+        }
+      }
+      return updated;
+    });
+
+    if (isSupabaseConfigured()) {
+      const supabase = createClient();
+      if (supabase) {
+        supabase
+          .from('bills_vouchers')
+          .update({ ...updates, updated_at: nowIso })
+          .eq('id', id)
+          .then(({ error }) => {
+            if (error && error.code !== 'PGRST205') {
+              console.warn('Supabase updateBillVoucher notice:', error.message);
+            }
+          });
+      }
+    }
+
+    return true;
+  };
+
+  const deleteBillVoucher = async (id: string): Promise<boolean> => {
+    setBillsVouchers((prev) => {
+      const updated = prev.filter((b) => b.id !== id);
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('chromadiaries_bills_vouchers', JSON.stringify(updated));
+      }
+      return updated;
+    });
+
+    if (isSupabaseConfigured()) {
+      const supabase = createClient();
+      if (supabase) {
+        supabase.from('bills_vouchers').delete().eq('id', id).then(({ error }) => {
+          if (error && error.code !== 'PGRST205') {
+            console.warn('Supabase deleteBillVoucher notice:', error.message);
+          }
+        });
+      }
+    }
+
+    return true;
   };
 
   const syncFromGoogleSheet = async (sheetUrlOrCsv?: string): Promise<{ success: boolean; count: number; error?: string }> => {
@@ -3541,8 +3700,11 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     if (isSupabaseConfigured()) {
       const supabase = createClient();
       if (supabase) {
-        supabase.from('authors').insert([newAuthor]).then(({ error }) => {
-          if (error && error.code !== 'PGRST205') {
+        supabase.from('authors').insert([newAuthor]).then(async ({ error }) => {
+          if (error && error.message?.toLowerCase().includes('dob')) {
+            const { dob: _omitDob, ...withoutDob } = newAuthor;
+            await supabase.from('authors').insert([withoutDob]);
+          } else if (error && error.code !== 'PGRST205') {
             console.warn('Supabase addAuthor notice:', error.message);
           }
         });
@@ -3571,8 +3733,11 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           .from('authors')
           .update({ ...updates, updated_at: nowIso })
           .eq('id', id)
-          .then(({ error }) => {
-            if (error && error.code !== 'PGRST205') {
+          .then(async ({ error }) => {
+            if (error && error.message?.toLowerCase().includes('dob')) {
+              const { dob: _omitDob, ...withoutDob } = updates;
+              await supabase.from('authors').update({ ...withoutDob, updated_at: nowIso }).eq('id', id);
+            } else if (error && error.code !== 'PGRST205') {
               console.warn('Supabase updateAuthor notice:', error.message);
             }
           });
@@ -3652,6 +3817,136 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     return toCreate.length;
   };
 
+  const bulkUpsertAuthors = async (
+    items: Array<Omit<AuthorProfile, 'id' | 'created_at' | 'updated_at'>>,
+    options?: { updateExisting?: boolean }
+  ): Promise<{ added: number; updated: number; skipped: number }> => {
+    const updateExisting = options?.updateExisting !== false;
+    const nowIso = new Date().toISOString();
+
+    const existingByKey = new Map<string, AuthorProfile>();
+    for (const a of authors) {
+      existingByKey.set(a.full_name.trim().toLowerCase(), a);
+    }
+
+    const toInsert: AuthorProfile[] = [];
+    const toUpdateMap = new Map<string, AuthorProfile>();
+    const pendingInsertKeys = new Map<string, number>();
+    let added = 0;
+    let updated = 0;
+    let skipped = 0;
+
+    for (const rawItem of items) {
+      const cleanName = (rawItem.full_name || '').trim();
+      if (!cleanName) {
+        skipped++;
+        continue;
+      }
+      const key = cleanName.toLowerCase();
+      const existing = existingByKey.get(key);
+
+      if (existing) {
+        if (!updateExisting) {
+          skipped++;
+          continue;
+        }
+        const prevTarget = toUpdateMap.get(existing.id) || existing;
+        const merged: AuthorProfile = {
+          ...prevTarget,
+          full_name: cleanName,
+          pen_name: rawItem.pen_name !== undefined && rawItem.pen_name !== null && rawItem.pen_name !== '' ? rawItem.pen_name : prevTarget.pen_name,
+          dob: rawItem.dob !== undefined && rawItem.dob !== null && rawItem.dob !== '' ? rawItem.dob : prevTarget.dob,
+          age: rawItem.age !== undefined && rawItem.age !== null ? rawItem.age : prevTarget.age,
+          institution: rawItem.institution !== undefined && rawItem.institution !== null && rawItem.institution !== '' ? rawItem.institution : prevTarget.institution,
+          district: rawItem.district !== undefined && rawItem.district !== null && rawItem.district !== '' ? rawItem.district : prevTarget.district,
+          state: rawItem.state !== undefined && rawItem.state !== null && rawItem.state !== '' ? rawItem.state : prevTarget.state,
+          country: rawItem.country !== undefined && rawItem.country !== null && rawItem.country !== '' ? rawItem.country : prevTarget.country,
+          email: rawItem.email !== undefined && rawItem.email !== null && rawItem.email !== '' ? rawItem.email : prevTarget.email,
+          phone: rawItem.phone !== undefined && rawItem.phone !== null && rawItem.phone !== '' ? rawItem.phone : prevTarget.phone,
+          profile_link: rawItem.profile_link !== undefined && rawItem.profile_link !== null && rawItem.profile_link !== '' ? rawItem.profile_link : prevTarget.profile_link,
+          is_active: rawItem.is_active !== undefined ? rawItem.is_active : prevTarget.is_active,
+          updated_at: nowIso,
+        };
+        if (!toUpdateMap.has(existing.id)) updated++;
+        toUpdateMap.set(existing.id, merged);
+      } else if (pendingInsertKeys.has(key)) {
+        // Duplicate row inside the same spreadsheet
+        if (!updateExisting) {
+          skipped++;
+          continue;
+        }
+        const idx = pendingInsertKeys.get(key)!;
+        const prevTarget = toInsert[idx];
+        toInsert[idx] = {
+          ...prevTarget,
+          pen_name: rawItem.pen_name || prevTarget.pen_name,
+          dob: rawItem.dob || prevTarget.dob,
+          age: rawItem.age ?? prevTarget.age,
+          institution: rawItem.institution || prevTarget.institution,
+          district: rawItem.district || prevTarget.district,
+          state: rawItem.state || prevTarget.state,
+          country: rawItem.country || prevTarget.country,
+          email: rawItem.email || prevTarget.email,
+          phone: rawItem.phone || prevTarget.phone,
+          profile_link: rawItem.profile_link || prevTarget.profile_link,
+        };
+      } else {
+        const newAuthor: AuthorProfile = {
+          ...rawItem,
+          id: generateUUID(),
+          full_name: cleanName,
+          country: rawItem.country || 'India',
+          is_active: rawItem.is_active !== false,
+          created_at: nowIso,
+          updated_at: nowIso,
+        };
+        pendingInsertKeys.set(key, toInsert.length);
+        toInsert.push(newAuthor);
+        added++;
+      }
+    }
+
+    if (toInsert.length === 0 && toUpdateMap.size === 0) {
+      return { added: 0, updated: 0, skipped };
+    }
+
+    setAuthors((prev) => {
+      const next = prev.map((a) => toUpdateMap.get(a.id) || a);
+      const updatedList = [...next, ...toInsert].sort((a, b) => a.full_name.localeCompare(b.full_name));
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('chromadiaries_authors', JSON.stringify(updatedList));
+      }
+      return updatedList;
+    });
+
+    if (isSupabaseConfigured()) {
+      const supabase = createClient();
+      if (supabase) {
+        if (toInsert.length > 0) {
+          const { error } = await supabase.from('authors').insert(toInsert);
+          if (error && error.message?.toLowerCase().includes('dob')) {
+            const stripped = toInsert.map(({ dob: _omitDob, ...rest }) => rest);
+            await supabase.from('authors').insert(stripped);
+          } else if (error && error.code !== 'PGRST205') {
+            console.warn('Supabase bulk insert authors notice:', error.message);
+          }
+        }
+        for (const updatedRow of toUpdateMap.values()) {
+          const { id: _id, created_at: _ca, ...patch } = updatedRow;
+          const { error } = await supabase.from('authors').update(patch).eq('id', updatedRow.id);
+          if (error && error.message?.toLowerCase().includes('dob')) {
+            const { dob: _omitDob, ...strippedPatch } = patch;
+            await supabase.from('authors').update(strippedPatch).eq('id', updatedRow.id);
+          } else if (error && error.code !== 'PGRST205') {
+            console.warn('Supabase bulk update author notice:', error.message);
+          }
+        }
+      }
+    }
+
+    return { added, updated, skipped };
+  };
+
   return (
     <DataContext.Provider
       value={{
@@ -3720,6 +4015,10 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         deleteDebtEntry,
         syncDebtsFromSheet,
         pushDebtsToSheet,
+        billsVouchers,
+        addBillVoucher,
+        updateBillVoucher,
+        deleteBillVoucher,
         todos,
         addTodo,
         updateTodo,
@@ -3763,6 +4062,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         updateAuthor,
         deleteAuthor,
         importAuthorsFromTasks,
+        bulkUpsertAuthors,
       }}
     >
       {children}

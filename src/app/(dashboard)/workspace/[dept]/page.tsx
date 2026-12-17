@@ -17,6 +17,7 @@ import { DeleteTaskModal } from '@/components/tasks/delete-task-modal';
 import { BulkImportModal } from '@/components/tasks/bulk-import-modal';
 import { DepartmentAnnouncementBanner } from '@/components/announcements/department-announcement-banner';
 import { AddDepartmentAnnouncementModal } from '@/components/announcements/add-department-announcement-modal';
+import { GoogleDocsButton } from '@/components/tasks/google-docs-button';
 import { UserAvatar } from '@/components/common/user-avatar';
 import {
   Plus,
@@ -40,6 +41,7 @@ import {
   Play,
   Trash2,
   Megaphone,
+  FileText,
 } from 'lucide-react';
 import { cn, sortTasksDescending } from '@/lib/utils';
 import { format, parseISO, isBefore } from 'date-fns';
@@ -568,6 +570,13 @@ export default function DepartmentWorkspacePage() {
                         Author: <strong className="text-foreground">{task.author_name}</strong>
                       </span>
                     )}
+                    {deptSlug === 'editing' && (
+                      <GoogleDocsButton
+                        url={task.custom_fields?.google_doc_link}
+                        onMissingClick={() => setTaskToEdit(task)}
+                        compact
+                      />
+                    )}
                     {deptSlug === 'media' && task.custom_fields?.file_link && (
                       <a
                         href={task.custom_fields.file_link}
@@ -771,19 +780,22 @@ export default function DepartmentWorkspacePage() {
                 <tr className="border-b border-border bg-muted/40 text-muted-foreground font-bold tracking-wider text-[11px] uppercase">
                   <th className="py-3.5 px-4 font-bold text-foreground">ID</th>
                   <th className="py-3.5 px-4 font-bold text-foreground">TITLE</th>
+                  <th className="py-3.5 px-4 font-bold text-foreground">CATEGORY</th>
+                  <th className="py-3.5 px-4 font-bold text-foreground">STATUS</th>
+                  <th className="py-3.5 px-4 font-bold text-foreground">ASSIGNEE</th>
+                  <th className="py-3.5 px-4 font-bold text-foreground">DEADLINE</th>
                   {(deptSlug === 'editing' || deptSlug === 'programe') && (
                     <th className="py-3.5 px-4 font-bold text-foreground">{deptSlug === 'programe' ? 'EVENT VENUE' : 'AUTHOR'}</th>
                   )}
                   {(deptSlug === 'editing' || deptSlug === 'programe') && (
                     <th className="py-3.5 px-4 font-bold text-foreground">{deptSlug === 'programe' ? 'CHECKLIST / TODOS' : 'PROFILE LINK'}</th>
                   )}
+                  {deptSlug === 'editing' && (
+                    <th className="py-3.5 px-4 font-bold text-foreground text-center">GOOGLE DOCS</th>
+                  )}
                   {deptSlug === 'media' && (
                     <th className="py-3.5 px-4 font-bold text-foreground">FILE LINK</th>
                   )}
-                  <th className="py-3.5 px-4 font-bold text-foreground">CATEGORY</th>
-                  <th className="py-3.5 px-4 font-bold text-foreground">STATUS</th>
-                  <th className="py-3.5 px-4 font-bold text-foreground">ASSIGNEE</th>
-                  <th className="py-3.5 px-4 font-bold text-foreground">DEADLINE</th>
                   <th className="py-3.5 px-4 font-bold text-foreground text-right">ACTION</th>
                 </tr>
               </thead>
@@ -822,6 +834,48 @@ export default function DepartmentWorkspacePage() {
                             </span>
                           )}
                         </div>
+                      </td>
+
+                      {/* CATEGORY */}
+                      <td className="py-3.5 px-4 text-muted-foreground whitespace-nowrap font-medium">
+                        <span className="px-2 py-0.5 rounded-md bg-muted/60 text-foreground font-semibold text-[11px]">
+                          {task.category || 'General'}
+                        </span>
+                      </td>
+
+                      {/* STATUS */}
+                      <td className="py-3.5 px-4 whitespace-nowrap">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={cn('inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-0.5 rounded-full border shadow-2xs transition-colors', badge.bg, badge.text, badge.border)}
+                            style={badge.style}
+                          >
+                            <span className={cn('h-1.5 w-1.5 rounded-full shrink-0', badge.dotBg)} style={badge.dotStyle} />
+                            <span>{statusObj?.name || 'Pending'}</span>
+                          </span>
+                          {isProgrameInProg && (
+                            <span className="text-[9px] font-mono font-bold px-1.5 py-0.2 rounded bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30" title="Telemetry: Planned, Progress, Sheduled = Progress">
+                              Progress
+                            </span>
+                          )}
+                        </div>
+                      </td>
+
+                      {/* ASSIGNEE */}
+                      <td className="py-3.5 px-4 text-foreground whitespace-nowrap">
+                        <div className="flex items-center gap-2">
+                          <UserAvatar
+                            src={assignee?.avatar_url}
+                            name={assignee?.full_name}
+                            size="xs"
+                          />
+                          <span>{assignee?.full_name || 'Unassigned'}</span>
+                        </div>
+                      </td>
+
+                      {/* DEADLINE */}
+                      <td className="py-3.5 px-4 font-mono text-muted-foreground whitespace-nowrap">
+                        {task.deadline ? format(parseISO(task.deadline), 'MMM dd, yyyy') : '—'}
                       </td>
 
                       {/* AUTHOR OR VENUE (Editing & Programe only) */}
@@ -876,6 +930,17 @@ export default function DepartmentWorkspacePage() {
                         </td>
                       )}
 
+                      {/* GOOGLE DOCS CIRCLE REDIRECT BUTTON (Editing / Writings only) */}
+                      {deptSlug === 'editing' && (
+                        <td className="py-3.5 px-4 whitespace-nowrap text-center" onClick={(e) => e.stopPropagation()}>
+                          <GoogleDocsButton
+                            url={task.custom_fields?.google_doc_link}
+                            onMissingClick={() => setTaskToEdit(task)}
+                            circle
+                          />
+                        </td>
+                      )}
+
                       {/* FILE LINK (Media only) */}
                       {deptSlug === 'media' && (
                         <td className="py-3.5 px-4 text-muted-foreground max-w-[220px] truncate font-mono text-[11px]">
@@ -896,48 +961,6 @@ export default function DepartmentWorkspacePage() {
                           )}
                         </td>
                       )}
-
-                      {/* CATEGORY */}
-                      <td className="py-3.5 px-4 text-muted-foreground whitespace-nowrap font-medium">
-                        <span className="px-2 py-0.5 rounded-md bg-muted/60 text-foreground font-semibold text-[11px]">
-                          {task.category || 'General'}
-                        </span>
-                      </td>
-
-                      {/* STATUS */}
-                      <td className="py-3.5 px-4 whitespace-nowrap">
-                        <div className="flex items-center gap-1.5">
-                          <span
-                            className={cn('inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-0.5 rounded-full border shadow-2xs transition-colors', badge.bg, badge.text, badge.border)}
-                            style={badge.style}
-                          >
-                            <span className={cn('h-1.5 w-1.5 rounded-full shrink-0', badge.dotBg)} style={badge.dotStyle} />
-                            <span>{statusObj?.name || 'Pending'}</span>
-                          </span>
-                          {isProgrameInProg && (
-                            <span className="text-[9px] font-mono font-bold px-1.5 py-0.2 rounded bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30" title="Telemetry: Planned, Progress, Sheduled = Progress">
-                              Progress
-                            </span>
-                          )}
-                        </div>
-                      </td>
-
-                      {/* ASSIGNEE */}
-                      <td className="py-3.5 px-4 text-foreground whitespace-nowrap">
-                        <div className="flex items-center gap-2">
-                          <UserAvatar
-                            src={assignee?.avatar_url}
-                            name={assignee?.full_name}
-                            size="xs"
-                          />
-                          <span>{assignee?.full_name || 'Unassigned'}</span>
-                        </div>
-                      </td>
-
-                      {/* DEADLINE */}
-                      <td className="py-3.5 px-4 font-mono text-muted-foreground whitespace-nowrap">
-                        {task.deadline ? format(parseISO(task.deadline), 'MMM dd, yyyy') : '—'}
-                      </td>
 
                       {/* ACTION */}
                       <td className="py-3.5 px-4 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>

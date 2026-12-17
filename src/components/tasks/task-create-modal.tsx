@@ -49,6 +49,7 @@ export function TaskCreateModal({
   const [deadline, setDeadline] = useState('');
   const [authorName, setAuthorName] = useState('');
   const [profileLink, setProfileLink] = useState('');
+  const [googleDocLink, setGoogleDocLink] = useState('');
   const [customField1, setCustomField1] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -74,6 +75,9 @@ export function TaskCreateModal({
     setSubmitError(null);
     try {
       const custom_fields: Record<string, any> = {};
+      if (department.slug === 'editing' && googleDocLink.trim()) {
+        custom_fields.google_doc_link = googleDocLink.trim();
+      }
       if (department.slug === 'media') custom_fields.file_link = customField1.trim();
       if (department.slug === 'video') custom_fields.footage_url = customField1.trim();
       if (department.slug === 'outreach') custom_fields.contact_info = customField1.trim();
@@ -97,6 +101,7 @@ export function TaskCreateModal({
       setDescription('');
       setAuthorName('');
       setProfileLink('');
+      setGoogleDocLink('');
       setCustomField1('');
       setIsCustomCategory(false);
       setCustomCategoryInput('');
@@ -179,31 +184,46 @@ export function TaskCreateModal({
             />
           </div>
 
-          {/* Author & Profile Link (Only for Editing workspace) */}
+          {/* Author, Profile Link & Google Docs Link (Only for Editing / Writings workspace) */}
           {showAuthorAndLink && (
-            <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-foreground mb-1">
+                    Youth Author Name
+                  </label>
+                  <AuthorAutocompleteInput
+                    value={authorName}
+                    onChange={setAuthorName}
+                    onSelectAuthor={(selectedAuthor) => {
+                      if (selectedAuthor.profile_link) {
+                        setProfileLink(selectedAuthor.profile_link);
+                      }
+                    }}
+                    placeholder="Select author from Control Settings..."
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-foreground mb-1">Profile / Submission Link</label>
+                  <input
+                    type="url"
+                    value={profileLink}
+                    onChange={(e) => setProfileLink(e.target.value)}
+                    placeholder="https://www.chromadiaries.in/profile/..."
+                    className="w-full bg-background border border-border rounded-lg px-3 py-2 text-foreground focus:outline-none focus:ring-1 focus:ring-primary text-xs"
+                  />
+                </div>
+              </div>
+
               <div>
                 <label className="block font-semibold text-foreground mb-1">
-                  Youth Author Name
+                  Google Docs Link
                 </label>
-                <AuthorAutocompleteInput
-                  value={authorName}
-                  onChange={setAuthorName}
-                  onSelectAuthor={(selectedAuthor) => {
-                    if (selectedAuthor.profile_link) {
-                      setProfileLink(selectedAuthor.profile_link);
-                    }
-                  }}
-                  placeholder="Select author from Control Settings..."
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-foreground mb-1">Profile / Submission Link</label>
                 <input
                   type="url"
-                  value={profileLink}
-                  onChange={(e) => setProfileLink(e.target.value)}
-                  placeholder="https://www.chromadiaries.in/profile/..."
+                  value={googleDocLink}
+                  onChange={(e) => setGoogleDocLink(e.target.value)}
+                  placeholder="https://docs.google.com/document/d/..."
                   className="w-full bg-background border border-border rounded-lg px-3 py-2 text-foreground focus:outline-none focus:ring-1 focus:ring-primary text-xs"
                 />
               </div>

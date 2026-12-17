@@ -5,6 +5,7 @@
 // =============================================================================
 
 import { Task, TaskStatus, Profile, TaskActivityLog, AuthorProfile } from '@/types/database';
+import { calculateAgeFromDob } from '@/lib/utils';
 import { evaluateTaskTiming } from './workload-engine';
 import { downloadExcelCsv } from './export-service';
 import { CHROMA_LOGO_BASE64, GM_SIGN_BASE64 } from '@/lib/assets/brand-assets';
@@ -712,16 +713,20 @@ export function computeWritingsReportData(params: {
         if (dirAuthor.institution) {
           institutionMap.set(dirAuthor.institution.trim(), (institutionMap.get(dirAuthor.institution.trim()) || 0) + 1);
         }
-        if (dirAuthor.age && dirAuthor.age > 0) {
-          ageSamples.push(dirAuthor.age);
-          if (dirAuthor.age < 10) autoAgeBelow10++;
-          else if (dirAuthor.age <= 12) autoAge10To12++;
-          else if (dirAuthor.age <= 15) autoAge13To15++;
-          else if (dirAuthor.age <= 17) autoAge16To17++;
+        const resolvedAge =
+          dirAuthor.age && dirAuthor.age > 0
+            ? dirAuthor.age
+            : calculateAgeFromDob(dirAuthor.dob);
+        if (resolvedAge && resolvedAge > 0) {
+          ageSamples.push(resolvedAge);
+          if (resolvedAge < 10) autoAgeBelow10++;
+          else if (resolvedAge <= 12) autoAge10To12++;
+          else if (resolvedAge <= 15) autoAge13To15++;
+          else if (resolvedAge <= 17) autoAge16To17++;
 
           if (isPublished) {
-            if (!youngestPub || dirAuthor.age < youngestPub.age) {
-              youngestPub = { name: dirAuthor.full_name, age: dirAuthor.age };
+            if (!youngestPub || resolvedAge < youngestPub.age) {
+              youngestPub = { name: dirAuthor.full_name, age: resolvedAge };
             }
           }
         }
@@ -732,12 +737,14 @@ export function computeWritingsReportData(params: {
   // Fallback to saved directory authors if no matching tasks carried age/geo yet
   if (ageSamples.length === 0 && savedAuthors.length > 0) {
     for (const a of savedAuthors) {
-      if (a.age && a.age > 0) {
-        ageSamples.push(a.age);
-        if (a.age < 10) autoAgeBelow10++;
-        else if (a.age <= 12) autoAge10To12++;
-        else if (a.age <= 15) autoAge13To15++;
-        else if (a.age <= 17) autoAge16To17++;
+      const resolvedAge =
+        a.age && a.age > 0 ? a.age : calculateAgeFromDob(a.dob);
+      if (resolvedAge && resolvedAge > 0) {
+        ageSamples.push(resolvedAge);
+        if (resolvedAge < 10) autoAgeBelow10++;
+        else if (resolvedAge <= 12) autoAge10To12++;
+        else if (resolvedAge <= 15) autoAge13To15++;
+        else if (resolvedAge <= 17) autoAge16To17++;
       }
       if (a.district && !districtMap.size) districtMap.set(a.district.trim(), 0);
       if (a.state && !stateMap.size) stateMap.set(a.state.trim(), 0);

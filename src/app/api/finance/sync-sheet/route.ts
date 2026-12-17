@@ -7,13 +7,14 @@ const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://jvylhtbypl
 const SUPABASE_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'sb_publishable_Q4fHWUSyInCkrEMbqGlQDg_7kVRD-hB';
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 
-const DEFAULT_WEBHOOK_URL = 'https://script.google.com/macros/s/AKfycbyWGqXxMQw63JVAX1LjJ_RXqIQX-RtoXRZxbpnmQtPEKn9UL2jeLG2z8DolAPRPWkpN/exec';
+const DEFAULT_WEBHOOK_URL = 'https://script.google.com/macros/s/AKfycbyzFqYtzycRHqWs2D5mzcA--yzPKLo4G9nafoxbM_epfQyXmn9kQJUENhWx2V1vE7UY/exec';
 const DEFAULT_SHEET_URL = 'https://docs.google.com/spreadsheets/d/1564XeP3YF0o7KzM26-QQjamjNal19tL-hl_nSFv0p9M/edit?pli=1&gid=1406636620#gid=1406636620';
 
 const DEFAULT_LEDGER_TAB = 'Income & Expense';
 const DEFAULT_SS1_TAB = 'SS1 (250)';
 const DEFAULT_SS2_TAB = 'SS2 (250)';
 const DEFAULT_DEBT_TAB = 'Debt';
+const TARGET_DRIVE_FOLDER_ID = '1tdLOSg4uDgDdD99Y3cgkdVMVs163ErDS';
 
 function makeDeterministicUuid(seed: string): string {
   const hash = crypto.createHash('md5').update(seed).digest('hex');
@@ -101,6 +102,15 @@ function parseLedger2DArray(rawData: any[][]) {
     const serialNoRaw = rowMap['no'] ?? rowMap['sno'] ?? rowMap['serial'] ?? rowMap['n'] ?? '';
     const serial_no = String(serialNoRaw).trim() !== '' ? parseInt(String(serialNoRaw), 10) || null : null;
 
+    const billNoRaw =
+      rowMap['billno'] ??
+      rowMap['bill_no'] ??
+      rowMap['billid'] ??
+      rowMap['bill'] ??
+      rowMap['voucherno'] ??
+      '';
+    const bill_no = String(billNoRaw).trim() || null;
+
     const rawDate = rowMap['date'] ?? rowMap['dated'] ?? '';
     const date = formatSheetDate(rawDate, lastKnownDate);
     if (String(rawDate).trim() !== '') {
@@ -126,6 +136,7 @@ function parseLedger2DArray(rawData: any[][]) {
     parsed.push({
       id: makeDeterministicUuid(`ledger-${idx + 1}-${serial_no || 'sub'}-${date}-${item}`),
       serial_no,
+      bill_no,
       date,
       item: item || `Entry #${idx + 1}`,
       credit,
@@ -338,8 +349,144 @@ export async function POST(req: NextRequest) {
       rows = [],
     } = body;
 
-    const targetWebhook = webhookUrl !== undefined ? String(webhookUrl).trim() : DEFAULT_WEBHOOK_URL;
+    const targetWebhook =
+      webhookUrl !== undefined && String(webhookUrl).trim() !== ''
+        ? String(webhookUrl).trim()
+        : DEFAULT_WEBHOOK_URL;
     const targetSheetUrl = sheetUrl || DEFAULT_SHEET_URL;
+
+    // 0. GOOGLE DRIVE BILLS INTEGRATION (via Apps Script DriveApp)
+    if (action === 'save_bill_to_drive') {
+      if (!targetWebhook) {
+        return NextResponse.json({ success: false, error: 'No Google Apps Script Webhook URL configured.' }, { status: 400 });
+      }
+      try {
+        const res = await fetch(targetWebhook, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'save_bill_to_drive',
+            billNo: body.billNo || '',
+            fileName: body.fileName || `Bill-${body.billNo || '01'}.png`,
+            mimeType: body.mimeType || 'image/png',
+            base64Data: body.base64Data || '',
+            account: body.account || '',
+            date: body.date || '',
+            folderId: body.folderId || TARGET_DRIVE_FOLDER_ID,
+            folderName: body.folderName || 'ChromaDiaries Bills',
+          }),
+          redirect: 'follow',
+        });
+        const resText = await res.text();
+        let parsedJson: any = null;
+        try {
+          parsedJson = JSON.parse(resText);
+        } catch {}
+
+        if (parsedJson && parsedJson.fileUrl) {
+          return NextResponse.json({
+            success: true,
+            fileId: parsedJson.fileId || null,
+            fileUrl: parsedJson.fileUrl,
+            fileName: parsedJson.fileName || body.fileName,
+            folderName: parsedJson.folderName || 'ChromaDiaries Bills',
+            savedAt: parsedJson.savedAt || new Date().toISOString(),
+          });
+        }
+        return NextResponse.json(
+          {
+            success: false,
+            needsScriptUpdate: true,
+            error:
+              parsedJson?.error ||
+              'Apps Script did not return a Google Drive file URL. Click "Link Sheet / Script" to copy & re-deploy the updated Apps Script with Drive support.',
+          },
+          { status: 400 }
+        );
+      } catch (err: any) {
+        return NextResponse.json({ success: false, error: 'Failed to save bill to Google Drive: ' + err.message }, { status: 500 });
+      }
+    }
+
+    if (action === 'list_drive_bills') {
+      if (!targetWebhook) {
+        return NextResponse.json({ success: false, error: 'No Google Apps Script Webhook URL configured.' }, { status: 400 });
+      }
+      try {
+        const res = await fetch(
+          `${targetWebhook}?action=list_drive_bills&folderId=${encodeURIComponent(TARGET_DRIVE_FOLDER_ID)}`,
+          {
+            method: 'GET',
+            headers: { Accept: 'application/json,text/plain,*/*' },
+            redirect: 'follow',
+          }
+        );
+        const resText = await res.text();
+        let parsedJson: any = null;
+        try {
+          parsedJson = JSON.parse(resText);
+        } catch {}
+
+        if (parsedJson && Array.isArray(parsedJson.files)) {
+          return NextResponse.json({
+            success: true,
+            files: parsedJson.files,
+            folderName: parsedJson.folderName || 'ChromaDiaries Bills',
+          });
+        }
+        return NextResponse.json(
+          {
+            success: false,
+            needsScriptUpdate: true,
+            error:
+              parsedJson?.error ||
+              'Apps Script could not list Google Drive bills yet. Re-deploy the updated Apps Script from "Link Sheet / Script".',
+          },
+          { status: 400 }
+        );
+      } catch (err: any) {
+        return NextResponse.json({ success: false, error: 'Failed to fetch Drive bills: ' + err.message }, { status: 500 });
+      }
+    }
+
+    if (action === 'retrieve_bill_from_drive') {
+      if (!targetWebhook) {
+        return NextResponse.json({ success: false, error: 'No Google Apps Script Webhook URL configured.' }, { status: 400 });
+      }
+      const fileId = String(body.fileId || '').trim();
+      if (!fileId) {
+        return NextResponse.json({ success: false, error: 'Missing Google Drive fileId.' }, { status: 400 });
+      }
+      try {
+        const res = await fetch(
+          `${targetWebhook}?action=retrieve_bill_from_drive&fileId=${encodeURIComponent(fileId)}`,
+          {
+            method: 'GET',
+            headers: { Accept: 'application/json,text/plain,*/*' },
+            redirect: 'follow',
+          }
+        );
+        const resText = await res.text();
+        let parsedJson: any = null;
+        try {
+          parsedJson = JSON.parse(resText);
+        } catch {}
+
+        if (parsedJson && parsedJson.success && parsedJson.dataUrl) {
+          return NextResponse.json(parsedJson);
+        }
+        return NextResponse.json(
+          {
+            success: false,
+            needsScriptUpdate: true,
+            error: parsedJson?.error || 'Could not retrieve file content from Google Drive.',
+          },
+          { status: 400 }
+        );
+      } catch (err: any) {
+        return NextResponse.json({ success: false, error: 'Failed to retrieve file from Drive: ' + err.message }, { status: 500 });
+      }
+    }
 
     // 1. PUSH LEDGER TO GOOGLE APPS SCRIPT WEBHOOK
     if (action === 'push') {

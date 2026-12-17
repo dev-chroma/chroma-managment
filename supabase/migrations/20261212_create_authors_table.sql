@@ -7,6 +7,7 @@ CREATE TABLE IF NOT EXISTS public.authors (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   full_name text NOT NULL,
   pen_name text,
+  dob text,
   email text,
   phone text,
   profile_link text,

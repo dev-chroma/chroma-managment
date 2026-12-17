@@ -199,6 +199,7 @@ export interface AuditLog {
 export interface LedgerEntry {
   id: string;
   serial_no?: number | null;
+  bill_no?: string | null;
   date: string;
   item: string;
   credit?: number | null;
@@ -206,6 +207,44 @@ export interface LedgerEntry {
   remark?: string | null;
   category?: string | null;
   payment_mode?: 'Cash' | 'Fampay' | 'Bank' | 'UPI' | 'Other';
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BillVoucherItem {
+  id: string;
+  sl_no: number;
+  description: string;
+  debit: number;
+  credit: number;
+}
+
+export interface BillVoucherSignatures {
+  financial_manager?: { enabled: boolean; name?: string };
+  dealer?: { enabled: boolean; name?: string };
+  sub_dealer?: { enabled: boolean; name?: string };
+  general_manager_auto?: boolean;
+}
+
+export interface BillVoucherRecord {
+  id: string;
+  record_type: 'bill' | 'voucher';
+  bill_no: string;
+  date: string;
+  account: string;
+  items: BillVoucherItem[];
+  total_debit: number;
+  total_credit: number;
+  net_total: number;
+  remarks?: string | null;
+  attachment_data_url?: string | null;
+  attachment_name?: string | null;
+  attachment_mime?: string | null;
+  drive_file_id?: string | null;
+  drive_file_url?: string | null;
+  drive_synced_at?: string | null;
+  signatures?: BillVoucherSignatures;
+  created_by?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -415,6 +454,7 @@ export interface AuthorProfile {
   id: string;
   full_name: string;
   pen_name?: string | null;
+  dob?: string | null;
   email?: string | null;
   phone?: string | null;
   profile_link?: string | null;

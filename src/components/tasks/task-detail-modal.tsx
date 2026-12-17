@@ -24,6 +24,7 @@ import {
   RotateCcw,
   ChevronRight,
 } from 'lucide-react';
+import { GoogleDocsButton } from '@/components/tasks/google-docs-button';
 import { cn } from '@/lib/utils';
 import { format, parseISO } from 'date-fns';
 import { TwoStepDeleteModal } from '@/components/common/two-step-delete-modal';
@@ -380,6 +381,17 @@ export function TaskDetailModal({
                 <span>View Link</span>
                 <ExternalLink className="h-3 w-3" />
               </a>
+            </div>
+          )}
+
+          {department.slug === 'editing' && (
+            <div>
+              <span className="text-muted-foreground block text-[11px] mb-1">Google Docs</span>
+              <GoogleDocsButton
+                url={task.custom_fields?.google_doc_link}
+                linkedLabel="Open Google Docs"
+                missingLabel="No Docs Link"
+              />
             </div>
           )}
         </div>

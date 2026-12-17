@@ -3,7 +3,7 @@
 // Authoritative reporting for Executive Dashboard, Analysis & Auditing
 // =============================================================================
 
-import { Task, TaskStatus, Department, Profile, WeeklyTarget, ActivityLog, LedgerEntry, StudentDonation, MoneyHolding, DebtEntry, Programme, ProgrammeTask, ProgrammeActivity } from '@/types/database';
+import { Task, TaskStatus, Department, Profile, WeeklyTarget, ActivityLog, LedgerEntry, StudentDonation, MoneyHolding, DebtEntry, Programme, ProgrammeTask, ProgrammeActivity, BillVoucherRecord } from '@/types/database';
 import { isTaskQualifyingFinished, classifyTaskStatus, evaluateTaskTiming } from './workload-engine';
 import { format, parseISO } from 'date-fns';
 import { CHROMA_LOGO_BASE64, GM_SIGN_BASE64 } from '@/lib/assets/brand-assets';
@@ -1430,7 +1430,7 @@ export function exportLedgerToExcel(entries: LedgerEntry[]) {
     ['Official Organization Ledger', 'www.chromadiaries.in'],
     ['Exported On', format(new Date(), 'yyyy-MM-dd HH:mm')],
     [],
-    ['N.o', 'Date', 'Item', 'Credit (Income)', 'Debit (Expense)', 'Remark', 'Category', 'Payment Mode'],
+    ['N.o', 'Bill.No', 'Date', 'Item', 'Credit (Income)', 'Debit (Expense)', 'Remark', 'Category', 'Payment Mode'],
   ];
 
   let totalCredit = 0;
@@ -1442,6 +1442,7 @@ export function exportLedgerToExcel(entries: LedgerEntry[]) {
 
     rows.push([
       e.serial_no || '',
+      e.bill_no || '',
       e.date,
       e.item,
       e.credit !== null && e.credit !== undefined ? e.credit : '',
@@ -1453,9 +1454,9 @@ export function exportLedgerToExcel(entries: LedgerEntry[]) {
   }
 
   rows.push([]);
-  rows.push(['', '', 'TOTAL CREDIT (INCOME)', totalCredit, '', '', '', '']);
-  rows.push(['', '', 'TOTAL DEBIT (EXPENSES)', '', totalDebit, '', '', '']);
-  rows.push(['', '', 'NET CASH BALANCE', totalCredit - totalDebit, '', '', '', '']);
+  rows.push(['', '', '', 'TOTAL CREDIT (INCOME)', totalCredit, '', '', '', '']);
+  rows.push(['', '', '', 'TOTAL DEBIT (EXPENSES)', '', totalDebit, '', '', '']);
+  rows.push(['', '', '', 'NET CASH BALANCE', totalCredit - totalDebit, '', '', '', '']);
 
   downloadExcelCsv(`ChromaDiaries_Ledger_${format(new Date(), 'yyyy-MM-dd')}`, rows);
 }
@@ -1477,6 +1478,7 @@ export function exportLedgerToPdf(
       (e) => `
       <tr>
         <td style="padding: 6px 8px; border-bottom: 1px solid #e2e8f0; font-family: monospace; font-weight: 700;">${e.serial_no || '—'}</td>
+        <td style="padding: 6px 8px; border-bottom: 1px solid #e2e8f0; font-family: monospace; font-weight: 700; color: #047857;">${e.bill_no ? escapeHtml(e.bill_no) : '—'}</td>
         <td style="padding: 6px 8px; border-bottom: 1px solid #e2e8f0; font-family: monospace;">${e.date}</td>
         <td style="padding: 6px 8px; border-bottom: 1px solid #e2e8f0; font-weight: 600;">${e.item}</td>
         <td style="padding: 6px 8px; border-bottom: 1px solid #e2e8f0; text-align: right; color: #059669; font-weight: 700;">${e.credit ? '₹' + e.credit.toLocaleString('en-IN') : '—'}</td>
@@ -1542,6 +1544,7 @@ export function exportLedgerToPdf(
           <thead>
             <tr>
               <th>N.o</th>
+              <th>Bill.No</th>
               <th>Date</th>
               <th>Item / Particulars</th>
               <th class="right">Credit (₹)</th>
@@ -2666,4 +2669,401 @@ export function exportAllDebtInvoicesPdf(debts: DebtEntry[], title = 'Debt & Cre
   printWindow.document.open();
   printWindow.document.write(htmlContent);
   printWindow.document.close();
+}
+
+function formatVoucherNoText(raw?: string | null): string {
+  const rawBillNo = String(raw || '').trim();
+  if (!rawBillNo) return 'Bill.No - 01';
+  if (/^\d+$/.test(rawBillNo)) return `Bill.No - ${rawBillNo.padStart(2, '0')}`;
+  if (/^bill\.?\s*no/i.test(rawBillNo)) {
+    const m = rawBillNo.match(/(\d+)$/);
+    return m ? `Bill.No - ${m[1].padStart(2, '0')}` : rawBillNo;
+  }
+  return `Bill.No - ${rawBillNo}`;
+}
+
+function renderAccountingVoucherCardHtml(voucher: BillVoucherRecord, perPage: 1 | 2 | 3 = 1): string {
+  const items = (Array.isArray(voucher.items) ? voucher.items : []).filter(
+    (it) => (it.description && it.description.trim() !== '') || Number(it.debit) > 0 || Number(it.credit) > 0
+  );
+  const totalDebit = items.reduce((s, it) => s + (Number(it.debit) || 0), 0);
+  const totalCredit = items.reduce((s, it) => s + (Number(it.credit) || 0), 0);
+  const netTotal =
+    totalDebit > 0 && totalCredit === 0
+      ? totalDebit
+      : totalCredit > 0 && totalDebit === 0
+      ? totalCredit
+      : Math.abs(totalCredit - totalDebit);
+
+  const formattedBillId = formatVoucherNoText(voucher.bill_no);
+  const isCompact = perPage >= 2;
+  const isTight = perPage === 3;
+
+  const sigs = voucher.signatures || {};
+  const optionalSigners: Array<{ role: string; name?: string }> = [];
+  if (sigs.financial_manager?.enabled) {
+    optionalSigners.push({ role: 'Financial Manager', name: sigs.financial_manager.name });
+  }
+  if (sigs.dealer?.enabled) {
+    optionalSigners.push({ role: 'Dealer', name: sigs.dealer.name });
+  }
+  if (sigs.sub_dealer?.enabled) {
+    optionalSigners.push({ role: 'Sub Dealer', name: sigs.sub_dealer.name });
+  }
+
+  const cellPad = isTight ? '4px 7px' : isCompact ? '6px 9px' : '7px 11px';
+  const fontSz = isTight ? '10px' : isCompact ? '11px' : '12px';
+
+  const itemRowsHtml = items
+    .map(
+      (it, idx) => `
+      <tr>
+        <td style="padding: ${cellPad}; border: 1px solid #0f766e; text-align: center; font-family: monospace; font-weight: 700; color: #0f172a; font-size: ${fontSz};">${it.sl_no || idx + 1}</td>
+        <td style="padding: ${cellPad}; border: 1px solid #0f766e; font-weight: 600; color: #0f172a; font-size: ${fontSz}; word-break: break-word;">${escapeHtml(it.description || '—')}</td>
+        <td style="padding: ${cellPad}; border: 1px solid #0f766e; text-align: right; font-family: monospace; font-weight: 700; color: #be123c; font-size: ${fontSz};">${Number(it.debit) > 0 ? '₹' + Number(it.debit).toLocaleString('en-IN', { maximumFractionDigits: 2 }) : ''}</td>
+        <td style="padding: ${cellPad}; border: 1px solid #0f766e; text-align: right; font-family: monospace; font-weight: 700; color: #059669; font-size: ${fontSz};">${Number(it.credit) > 0 ? '₹' + Number(it.credit).toLocaleString('en-IN', { maximumFractionDigits: 2 }) : ''}</td>
+      </tr>
+    `
+    )
+    .join('');
+
+  const signerColsHtml = optionalSigners
+    .map(
+      (s) => `
+      <div class="sig-box">
+        <div class="sig-space"></div>
+        <div class="sig-line">
+          <div style="font-weight: 800; color: #0f172a; font-size: ${isTight ? '9.5px' : '10.5px'};">${escapeHtml(s.role)}</div>
+          ${s.name ? `<div style="font-size: ${isTight ? '8.5px' : '9px'}; color: #475569; margin-top: 1px;">${escapeHtml(s.name)}</div>` : ''}
+        </div>
+      </div>
+    `
+    )
+    .join('');
+
+  const sigColsCount = optionalSigners.length + 1;
+
+  return `
+    <div class="voucher-card ${isTight ? 'voucher-card-tight' : ''}">
+      <div class="voucher-wrap ${isTight ? 'voucher-tight' : isCompact ? 'voucher-compact' : ''}">
+        <div class="top-bar">
+          <div style="display: flex; align-items: center; gap: 10px;">
+            <img src="${CHROMA_LOGO_BASE64}" alt="ChromaDiaries" style="height: ${isTight ? '22px' : isCompact ? '28px' : '32px'}; max-width: 120px; object-fit: contain; background: #fff; padding: 2px 5px; border-radius: 4px;" />
+            <div style="font-size: ${isTight ? '13.5px' : isCompact ? '16px' : '18px'}; font-weight: 900; letter-spacing: -0.2px;">ChromaDiaries</div>
+          </div>
+          <div style="font-size: ${isTight ? '12.5px' : isCompact ? '15px' : '17px'}; font-weight: 900; letter-spacing: 0.7px; text-transform: uppercase;">
+            ACCOUNTING VOUCHER
+          </div>
+        </div>
+
+        <table class="meta-table">
+          <tr>
+            <td>
+              <span class="meta-lbl">VOUCHER NO.:</span>
+              <strong style="font-family: monospace; font-size: ${isTight ? '10.5px' : isCompact ? '11.5px' : '12.5px'};">${escapeHtml(formattedBillId)}</strong>
+            </td>
+            <td>
+              <span class="meta-lbl">DATE:</span>
+              <strong style="font-family: monospace; font-size: ${isTight ? '10.5px' : isCompact ? '11.5px' : '12.5px'};">${escapeHtml(voucher.date)}</strong>
+            </td>
+          </tr>
+          <tr>
+            <td colspan="2">
+              <span class="meta-lbl">ACCOUNT:</span>
+              <strong style="font-size: ${isTight ? '10.5px' : isCompact ? '11.5px' : '12.5px'};">${escapeHtml(voucher.account)}</strong>
+            </td>
+          </tr>
+        </table>
+
+        ${items.length > 0 ? `
+          <table class="items-table">
+            <thead>
+              <tr>
+                <th style="width: 52px; text-align: center;">S.No.</th>
+                <th style="text-align: left;">PARTICULARS</th>
+                <th style="width: 105px; text-align: right;">DEBIT (₹)</th>
+                <th style="width: 105px; text-align: right;">CREDIT (₹)</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${itemRowsHtml}
+            </tbody>
+            <tfoot>
+              <tr style="background: #f8fafc; font-weight: 900;">
+                <td colspan="2" style="padding: ${cellPad}; border: 1px solid #0f766e; text-align: right; font-size: ${fontSz}; text-transform: uppercase;">TOTAL</td>
+                <td style="padding: ${cellPad}; border: 1px solid #0f766e; text-align: right; font-family: monospace; font-size: ${fontSz}; color: #be123c;">${totalDebit > 0 ? '₹' + totalDebit.toLocaleString('en-IN', { maximumFractionDigits: 2 }) : ''}</td>
+                <td style="padding: ${cellPad}; border: 1px solid #0f766e; text-align: right; font-family: monospace; font-size: ${fontSz}; color: #059669;">${totalCredit > 0 ? '₹' + totalCredit.toLocaleString('en-IN', { maximumFractionDigits: 2 }) : ''}</td>
+              </tr>
+            </tfoot>
+          </table>
+        ` : `
+          <div style="padding: ${cellPad}; border-bottom: 1px solid #0f766e; display: flex; justify-content: space-between; font-weight: 800; font-size: ${fontSz}; background: #f8fafc;">
+            <span>TOTAL</span>
+            <span style="font-family: monospace;">₹${netTotal.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</span>
+          </div>
+        `}
+
+        ${voucher.remarks ? `
+          <div style="padding: ${isTight ? '3px 8px' : '5px 10px'}; border-bottom: 1px solid #cbd5e1; font-size: ${isTight ? '9.5px' : '10.5px'}; color: #334155;">
+            <strong style="font-size: 9px; text-transform: uppercase; color: #64748b;">Remarks:</strong> ${escapeHtml(voucher.remarks)}
+          </div>
+        ` : ''}
+
+        <div class="sig-grid" style="grid-template-columns: repeat(${sigColsCount}, 1fr);">
+          ${signerColsHtml}
+          <div class="sig-box">
+            <div class="sig-space" style="display: flex; align-items: flex-end; justify-content: center;">
+              <img src="${GM_SIGN_BASE64}" alt="General Manager Signature" style="height: ${isTight ? '26px' : isCompact ? '36px' : '40px'}; max-width: 130px; object-fit: contain;" />
+            </div>
+            <div class="sig-line">
+              <div style="font-weight: 800; color: #0f172a; font-size: ${isTight ? '9.5px' : '10.5px'};">General Manager</div>
+              <div style="font-size: ${isTight ? '8.5px' : '9px'}; color: #475569;">Naseef Ugrapuram</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+const VOUCHER_SHARED_CSS = `
+  * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+  html, body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    color: #0f172a;
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    max-width: 100%;
+    background: #fff;
+  }
+  .voucher-card {
+    width: 100%;
+    border: 1.5px solid #cbd5e1;
+    border-radius: 10px;
+    padding: 8mm;
+    background: #ffffff;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .voucher-card-tight {
+    padding: 4.5mm;
+    border-radius: 8px;
+  }
+  .voucher-wrap {
+    width: 100%;
+    max-width: 100%;
+    border: 1.5px solid #0f172a;
+    background: #ffffff;
+    overflow: hidden;
+  }
+  .top-bar {
+    background: #15803d;
+    color: #ffffff;
+    padding: 9px 14px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .voucher-compact .top-bar { padding: 8px 13px; }
+  .voucher-tight .top-bar { padding: 6px 11px; }
+  .meta-table, .items-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+  .meta-table td {
+    border: 1px solid #0f766e;
+    padding: 6px 10px;
+    font-size: 12px;
+    width: 50%;
+    word-break: break-word;
+  }
+  .voucher-compact .meta-table td { padding: 5px 9px; font-size: 11.5px; }
+  .voucher-tight .meta-table td { padding: 4px 8px; font-size: 10.5px; }
+  .meta-lbl {
+    font-weight: 800;
+    text-transform: uppercase;
+    color: #334155;
+    font-size: 10px;
+    margin-right: 6px;
+  }
+  .items-table th {
+    border: 1px solid #0f766e;
+    background: #f0fdf4;
+    color: #0f172a;
+    padding: 6px 9px;
+    font-size: 10px;
+    font-weight: 800;
+    text-transform: uppercase;
+  }
+  .voucher-compact .items-table th { padding: 5px 8px; font-size: 9.5px; }
+  .voucher-tight .items-table th { padding: 4px 7px; font-size: 9px; }
+  .sig-grid {
+    display: grid;
+    gap: 12px;
+    padding: 10px 14px 9px 14px;
+    align-items: end;
+    border-top: 1px solid #e2e8f0;
+  }
+  .voucher-compact .sig-grid { padding: 9px 12px 8px 12px; gap: 10px; }
+  .voucher-tight .sig-grid { padding: 6px 11px 5px 11px; gap: 8px; }
+  .sig-box { text-align: center; }
+  .sig-space { height: 40px; }
+  .voucher-compact .sig-space { height: 36px; }
+  .voucher-tight .sig-space { height: 26px; }
+  .sig-line { border-top: 1.2px solid #0f172a; padding-top: 4px; }
+`;
+
+export function exportVoucherA4Pdf(voucher: BillVoucherRecord) {
+  const printWindow = window.open('', '_blank');
+  if (!printWindow) {
+    alert('Please allow popups to print the Voucher.');
+    return;
+  }
+
+  const formattedBillId = formatVoucherNoText(voucher.bill_no);
+  const markup = renderAccountingVoucherCardHtml(voucher, 1);
+
+  const htmlContent = `
+    <!DOCTYPE html>
+    <html>
+      <head>
+        <title>Accounting Voucher - ${escapeHtml(formattedBillId)}</title>
+        <style>
+          @page { size: A4 portrait; margin: 16mm; }
+          ${VOUCHER_SHARED_CSS}
+          .single-wrap { width: 100%; max-width: 100%; margin: 0 auto; }
+        </style>
+      </head>
+      <body>
+        <div class="single-wrap">${markup}</div>
+        <script>
+          window.onload = function() { window.print(); };
+        </script>
+      </body>
+    </html>
+  `;
+
+  printWindow.document.open();
+  printWindow.document.write(htmlContent);
+  printWindow.document.close();
+}
+
+export function exportBulkVouchersPdf(vouchers: BillVoucherRecord[], perPage: 2 | 3 = 2) {
+  if (!vouchers || vouchers.length === 0) return;
+  const printWindow = window.open('', '_blank');
+  if (!printWindow) {
+    alert('Please allow popups to print Vouchers.');
+    return;
+  }
+
+  const pages: BillVoucherRecord[][] = [];
+  for (let i = 0; i < vouchers.length; i += perPage) {
+    pages.push(vouchers.slice(i, i + perPage));
+  }
+
+  const pagesHtml = pages
+    .map((group, pageIdx) => {
+      const cards = group
+        .map((v, cardIdx) => {
+          const divider =
+            cardIdx < group.length - 1
+              ? '<div class="cut-line"><span>✂ Cut Here</span></div>'
+              : '';
+          return renderAccountingVoucherCardHtml(v, perPage) + divider;
+        })
+        .join('');
+      return `
+        <div class="print-page ${pageIdx < pages.length - 1 ? 'page-break' : ''}">
+          ${cards}
+        </div>
+      `;
+    })
+    .join('');
+
+  const htmlContent = `
+    <!DOCTYPE html>
+    <html>
+      <head>
+        <title>Bulk Accounting Vouchers (${vouchers.length} Vouchers · ${perPage} per page)</title>
+        <style>
+          @page { size: A4 portrait; margin: ${perPage === 3 ? '12mm' : '14mm'}; }
+          ${VOUCHER_SHARED_CSS}
+          .print-page {
+            width: 100%;
+            display: flex;
+            flex-direction: column;
+            justify-content: flex-start;
+          }
+          .page-break {
+            page-break-after: always;
+            break-after: page;
+          }
+          .cut-line {
+            border-top: 1px dashed #94a3b8;
+            margin: ${perPage === 3 ? '3.5mm 0' : '6mm 0'};
+            position: relative;
+            text-align: center;
+            height: 0;
+            flex-shrink: 0;
+          }
+          .cut-line span {
+            background: #fff;
+            padding: 0 8px;
+            font-size: 8.5px;
+            color: #64748b;
+            position: relative;
+            top: -7px;
+            font-family: monospace;
+          }
+        </style>
+      </head>
+      <body>
+        ${pagesHtml}
+        <script>
+          window.onload = function() { window.print(); };
+        </script>
+      </body>
+    </html>
+  `;
+
+  printWindow.document.open();
+  printWindow.document.write(htmlContent);
+  printWindow.document.close();
+}
+
+export function exportBillA4Pdf(bill: BillVoucherRecord) {
+  if (bill.attachment_data_url && typeof document !== 'undefined') {
+    const a = document.createElement('a');
+    a.href = bill.attachment_data_url;
+    a.download = bill.attachment_name || `Bill-${bill.bill_no}`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  }
+}
+
+export function exportBillsVouchersToExcel(records: BillVoucherRecord[]) {
+  const rows: (string | number)[][] = [
+    ['CHROMADIARIES FINANCIAL WORKSPACE - BILLS & VOUCHERS'],
+    ['Exported On', format(new Date(), 'yyyy-MM-dd HH:mm')],
+    [],
+    ['Type', 'Bill.No', 'Date', 'Account', 'Items', 'Total Debit (₹)', 'Total Credit (₹)', 'Net Total (₹)', 'Remarks'],
+  ];
+
+  for (const r of records) {
+    const itemsSummary = (r.items || [])
+      .map((it, i) => `${it.sl_no || i + 1}. ${it.description} (Dr:${it.debit || 0}/Cr:${it.credit || 0})`)
+      .join(' | ');
+    rows.push([
+      r.record_type === 'voucher' ? 'Voucher' : 'Bill',
+      r.bill_no,
+      r.date,
+      r.account,
+      itemsSummary,
+      Number(r.total_debit) || 0,
+      Number(r.total_credit) || 0,
+      Number(r.net_total) || 0,
+      r.remarks || '',
+    ]);
+  }
+
+  downloadExcelCsv(`ChromaDiaries_Bills_Vouchers_${format(new Date(), 'yyyy-MM-dd')}`, rows);
 }

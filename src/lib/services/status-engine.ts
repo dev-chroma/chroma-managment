@@ -118,11 +118,14 @@ export function validateStatusTransition(
   toStatus: TaskStatus | undefined,
   userRole: SystemRole,
   isAssignedUser: boolean,
-  orderedStatuses?: TaskStatus[]
+  orderedStatuses?: TaskStatus[],
+  departmentSlug?: string
 ): StatusValidationResult {
   if (!toStatus) {
     return { allowed: false, reason: 'Destination status not found.' };
   }
+
+  const isTargetRejected = toStatus.slug === 'rejected' || toStatus.status_type === 'rejected';
 
   // Permission check
   const isPrivileged = userRole === 'owner' || userRole === 'admin';
@@ -131,12 +134,17 @@ export function validateStatusTransition(
     if (!isMemberRole) {
       return { allowed: false, reason: 'Unauthorized transition.' };
     }
-    if (!isAssignedUser) {
+    if (!isAssignedUser && !(isTargetRejected && departmentSlug === 'editing')) {
       return { allowed: false, reason: 'You can only update tasks assigned directly to you (SYS-003, SYS-004).' };
     }
   }
 
   if (!fromStatus || fromStatus.id === toStatus.id) {
+    return { allowed: true };
+  }
+
+  // Rejection can be clicked anytime without stage hierarchy restrictions
+  if (isTargetRejected) {
     return { allowed: true };
   }
 

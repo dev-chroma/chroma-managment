@@ -1335,20 +1335,22 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     const dept = departments.find((d) => d.id === task.department_id);
     const deptSlug = (dept?.slug || 'editing') as DepartmentSlug;
 
-    // Enforce strict sequential forward progression (+1 step only) and free jump back to ANY previous status
+    // Enforce sequential forward progression (+1 step only) and free jump back to ANY previous status,
+    // while allowing Rejected to be clicked anytime without stage hierarchy restriction
     const orderedDeptStatuses = getOrderedDepartmentStatuses(statuses, task.department_id);
     const statusIndexMap = new Map<string, number>(orderedDeptStatuses.map((s, idx) => [s.id, idx]));
     const fromIdx = statusIndexMap.get(previousStatusId) ?? -1;
     const toIdx = statusIndexMap.get(newStatusId) ?? -1;
 
-    if (fromIdx !== -1 && toIdx !== -1 && toIdx > fromIdx + 1) {
+    const targetStatus = statuses.find((s) => s.id === newStatusId);
+    const isTargetRejected =
+      targetStatus?.slug === 'rejected' || targetStatus?.status_type === 'rejected';
+
+    if (!isTargetRejected && fromIdx !== -1 && toIdx !== -1 && toIdx > fromIdx + 1) {
       return false;
     }
 
     const isBackward = fromIdx !== -1 && toIdx !== -1 && toIdx < fromIdx;
-    const targetStatus = statuses.find((s) => s.id === newStatusId);
-    const isTargetRejected =
-      targetStatus?.slug === 'rejected' || targetStatus?.status_type === 'rejected';
 
     const tempUpdatedTask: Task = { ...task, status_id: newStatusId };
     const { isFinished } = isTaskQualifyingFinished(tempUpdatedTask, statuses, deptSlug);

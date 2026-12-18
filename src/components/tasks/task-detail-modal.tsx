@@ -100,7 +100,8 @@ export function TaskDetailModal({
       targetStatus,
       role,
       isAssigned,
-      orderedStatuses
+      orderedStatuses,
+      department.slug
     );
 
     if (!validation.allowed) {
@@ -110,7 +111,7 @@ export function TaskDetailModal({
 
     setSelectedStatusId(newId);
 
-    if (targetStatus?.slug === 'rejected') {
+    if (targetStatus?.slug === 'rejected' || targetStatus?.status_type === 'rejected') {
       setShowRejectionInput(true);
       return;
     }
@@ -129,14 +130,17 @@ export function TaskDetailModal({
   };
 
   const handleConfirmRejection = async () => {
-    if (!rejectionRemarks.trim()) {
-      setTransitionError('Please provide mentor/editorial remarks for this rejection.');
-      return;
-    }
-
     setIsUpdating(true);
     try {
-      await updateTaskStatus(task.id, selectedStatusId, rejectionRemarks);
+      const ok = await updateTaskStatus(
+        task.id,
+        selectedStatusId,
+        rejectionRemarks.trim() || 'Rejected by editorial review'
+      );
+      if (!ok) {
+        setSelectedStatusId(task.status_id);
+        setTransitionError('Unable to update rejection status.');
+      }
       setShowRejectionInput(false);
     } finally {
       setIsUpdating(false);
@@ -205,13 +209,17 @@ export function TaskDetailModal({
             {orderedStatuses.map((status, idx) => {
               const isActive = status.id === task.status_id;
               const isSelected = status.id === selectedStatusId;
-              const isLockedForward = currentIndex !== -1 && idx > currentIndex + 1;
+              const isStatusRejected = status.slug === 'rejected' || status.status_type === 'rejected';
+              const canClickStatus = canEditStatus || (isStatusRejected && department.slug === 'editing' && Boolean(user));
+              const isLockedForward = !isStatusRejected && currentIndex !== -1 && idx > currentIndex + 1;
               const isNextStep = currentIndex !== -1 && idx === currentIndex + 1;
               const isPreviousStep = currentIndex !== -1 && idx < currentIndex;
-              const isDisabled = !canEditStatus || isLockedForward || isUpdating;
+              const isDisabled = !canClickStatus || isLockedForward || isUpdating;
 
               const tooltip = isActive
                 ? `Current stage: ${status.name}`
+                : isStatusRejected
+                ? `Reject anytime: mark as "${status.name}" from any stage`
                 : isLockedForward
                 ? `Locked: advance to "${orderedStatuses[currentIndex + 1]?.name}" first (cannot skip stages)`
                 : isPreviousStep
@@ -230,7 +238,9 @@ export function TaskDetailModal({
                     isDisabled && !isActive ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer',
                     isActive
                       ? 'ring-2 ring-primary ring-offset-1 text-white'
-                      : isNextStep && canEditStatus
+                      : isStatusRejected && canClickStatus
+                      ? 'bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 border-rose-500/40'
+                      : isNextStep && canClickStatus
                       ? 'bg-primary/5 hover:bg-primary/15 text-foreground border-primary/50 shadow-2xs'
                       : 'bg-background hover:bg-muted text-foreground border-border',
                     isSelected && !isActive && 'border-primary bg-primary/10'
@@ -254,16 +264,16 @@ export function TaskDetailModal({
             <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 space-y-2 mt-2">
               <div className="flex items-center gap-1.5 text-xs font-bold text-rose-600 dark:text-rose-400">
                 <AlertTriangle className="h-4 w-4" />
-                <span>Editorial Rejection Reason Required (SYS-010)</span>
+                <span>Editorial Rejection Remarks (Optional)</span>
               </div>
               <p className="text-[11px] text-muted-foreground">
-                This writing will count as finished work for the Editor, but must remain clearly distinguished with rejection remarks.
+                This writing will count as finished work for the Editor, and can be rejected directly from any stage.
               </p>
               <textarea
                 rows={2}
                 value={rejectionRemarks}
                 onChange={(e) => setRejectionRemarks(e.target.value)}
-                placeholder="Specify rejection grounds and mentor constructive feedback..."
+                placeholder="Optional: specify rejection grounds and mentor constructive feedback..."
                 className="w-full bg-background border border-border rounded px-2.5 py-1.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-rose-500"
               />
               <div className="flex justify-end gap-2 pt-1">
